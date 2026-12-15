@@ -1439,7 +1439,7 @@ function openSettings() {
   $("#set-orient-wrap").hidden = !S.features?.orient;
   $("#set-orient").checked = st.autoOrient !== false;
   $("#set-blank").checked = st.skipBlank !== false;
-  renderButtonMap();
+  keysHint();
   invoke("app_version").then((v) => ($("#set-version").textContent = `Installiert: Version ${v}`)).catch(() => {});
   $("#settings").showModal();
   $("#settings .btn-primary").focus();
@@ -1468,76 +1468,206 @@ $("#open-settings").addEventListener("click", openSettings);
 $("#set-orient").addEventListener("change", (e) => { S.settings.autoOrient = e.target.checked; saveSettings(); });
 $("#set-blank").addEventListener("change", (e) => { S.settings.skipBlank = e.target.checked; saveSettings(); });
 
-function buttonLabel(key) {
-  return `Taste ${key.replace(/^[tb]/, "")}`;
+// ===================================================================== Scannertasten
+/** Kennung "b1-t3" (button-1, target 3) → Anzeige. */
+function keyInfo(key) {
+  const m = /^b(\d)(?:-t(\d+))?$/.exec(key) ?? [];
+  const [, b, t] = m;
+  return {
+    title: `Taste ${t ?? b ?? key}`,
+    detail: m.length ? `button-${b}${t ? ` · target ${t}` : ""}` : key,
+  };
 }
 
-function renderButtonMap() {
-  const box = $("#set-buttons");
+function deviceButtons(dev) {
+  S.settings.scannerButtons ??= {};
+  return (S.settings.scannerButtons[dev] ??= {});
+}
+
+let buttonPoll = null;
+const keysUi = { open: false, device: null, seen: new Set() };
+
+async function pollOnce(device) {
+  buttonPoll = invoke("poll_buttons", { device });
+  try { return await buttonPoll; } catch { return null; } finally { buttonPoll = null; }
+}
+
+/** Fragt die Tasten regelmäßig ab (nur USB-Scanner, die Tasten melden).
+ *  Ein Druck zählt nur, wenn sich die Werte ändern – das erledigt das
+ *  Backend. Während „Tasten einrichten“ offen ist, wird nur angezeigt. */
+async function buttonLoop() {
+  for (;;) {
+    // im Normalbetrieb ruhiger; „Tasten einrichten“ unterbricht die Pause
+    for (let t = 0; t < (keysUi.open ? 100 : 1200); t += 100) {
+      await sleep(100);
+      if (keysUi.open && t < 1100) break;
+    }
+    if (keysUi.open) { await keysTick(); continue; }
+    const dev = S.device;
+    if (!dev || !S.caps?.buttons || isNetwork(dev) || S.busy || document.querySelector("dialog[open]")) continue;
+    const r = await pollOnce(dev);
+    if (r?.pressed && dev === S.device && !S.busy && !keysUi.open) onScannerButton(dev, r.pressed);
+  }
+}
+
+const unassignedToast = new Map();
+function onScannerButton(dev, key, { startup = false } = {}) {
+  const action = S.settings.scannerButtons?.[dev]?.[key];
+  if (!action) {
+    if (startup) return openKeys();
+    // höchstens alle 10 s derselbe Hinweis
+    if (Date.now() - (unassignedToast.get(key) ?? 0) > 10000) {
+      unassignedToast.set(key, Date.now());
+      toast(`${keyInfo(key).title} ist noch nicht belegt – Einstellungen › Tasten am Scanner.`, 5000);
+    }
+    return;
+  }
+  if (action !== "none") runButtonAction(action);
+}
+
+/** Vom Tasten-Wächter gestartet: den Scanner mit der gedrückten Taste
+ *  wählen und die Aktion ausführen, sobald Gerät und Drucker bereit sind. */
+async function handleStartupButton() {
+  const start = await invoke("startup_button").catch(() => null);
+  if (!start) return;
+  const dev = start.device ?? S.settings.scanner;
+  for (let i = 0; i < 150 && !(knownDevices().some((d) => d.id === dev) && S.printers); i++) await sleep(100);
+  if (!dev || !knownDevices().some((d) => d.id === dev)) return toast("Der Scanner mit der gedrückten Taste wurde nicht gefunden.");
+  if (S.device !== dev) {
+    S.device = dev;
+    renderDevices();
+    await probeDevice();
+  }
+  for (let i = 0; i < 50 && !S.caps; i++) await sleep(100);
+  onScannerButton(dev, start.key, { startup: true });
+}
+
+// --------------------------------------------------------------- Einrichten
+function keysHint() {
+  const dev = S.settings.scanner ?? S.device;
+  const n = dev ? Object.keys(S.settings.scannerButtons?.[dev] ?? {}).length : 0;
+  $("#set-keys-hint").textContent = n
+    ? `${n} ${plural(n, "Taste", "Tasten")} belegt${S.settings.buttonDaemon ? " · öffnet die App" : ""}`
+    : "Tasten drücken, sehen, welche es ist, und eine Funktion zuordnen.";
+}
+
+function openKeys() {
+  const sel = $("#keys-device");
+  sel.innerHTML = "";
+  const ids = new Set();
+  for (const d of knownDevices()) if (!isNetwork(d.id)) { sel.add(new Option(d.name, d.id)); ids.add(d.id); }
+  for (const id of Object.keys(S.settings.scannerButtons ?? {})) {
+    if (!ids.has(id)) { sel.add(new Option(`${id === S.settings.scanner ? S.settings.scannerName ?? id : id} (nicht verbunden)`, id)); ids.add(id); }
+  }
+  if (!sel.options.length) sel.add(new Option("Kein USB-Scanner gefunden", ""));
+  sel.value = ids.has(S.device) ? S.device : sel.options[0].value;
+  keysSelect(sel.value);
+  $("#keys-daemon").checked = !!S.settings.buttonDaemon;
+  keysUi.open = true;
+  const dlg = $("#keys-dlg");
+  if ($("#settings").open) $("#settings").close();
+  dlg.showModal();
+  dlg.querySelector(".btn-primary").focus();
+}
+$("#keys-dlg").addEventListener("close", () => { keysUi.open = false; keysHint(); });
+$("#set-keys").addEventListener("click", openKeys);
+$("#keys-device").addEventListener("change", (e) => keysSelect(e.target.value));
+
+function keysSelect(dev) {
+  keysUi.device = dev || null;
+  keysUi.seen = new Set();
+  keysLive("wait", "Drücke eine Taste am Scanner", "Verbinde …");
+  renderKeys();
+}
+
+function keysLive(state, title, values) {
+  $("#keys-live").dataset.state = state;
+  if (title != null) $("#keys-live-title").textContent = title;
+  if (values != null) $("#keys-live-values").textContent = values;
+}
+
+let keysHitTimer = null;
+async function keysTick() {
+  const dev = keysUi.device;
+  if (!dev || S.busy) return;
+  const r = await pollOnce(dev);
+  if (!keysUi.open || dev !== keysUi.device) return;
+  if (!r?.values) {
+    keysLive("off", "Keine Tastenwerte", "Der Scanner antwortet nicht oder meldet keine Tasten.");
+    return;
+  }
+  const v = r.values;
+  const text = `button-1 = ${v.button1} · button-2 = ${v.button2} · target = ${v.target}`;
+  if (r.pressed) {
+    keysUi.seen.add(r.pressed);
+    keysLive("hit", `Erkannt: ${keyInfo(r.pressed).title}`, text);
+    renderKeys(r.pressed);
+    clearTimeout(keysHitTimer);
+    keysHitTimer = setTimeout(() => $("#keys-live").dataset.state === "hit" && keysLive("ok"), 900);
+  } else if ($("#keys-live").dataset.state !== "hit") {
+    keysLive("ok", $("#keys-live").dataset.state === "ok" ? null : "Drücke eine Taste am Scanner", text);
+  } else {
+    $("#keys-live-values").textContent = text;
+  }
+}
+
+function renderKeys(hit) {
+  const box = $("#keys-list");
   box.innerHTML = "";
-  const map = S.settings.buttons ?? {};
-  const keys = Object.keys(map).sort();
-  $("#set-buttons-wrap").hidden = !keys.length && !S.caps?.buttons;
+  const dev = keysUi.device;
+  if (!dev) return;
+  const map = S.settings.scannerButtons?.[dev] ?? {};
+  const keys = [...new Set([...Object.keys(map), ...keysUi.seen])].sort((a, b) => a.localeCompare(b, "de", { numeric: true }));
   for (const key of keys) {
+    const info = keyInfo(key);
     const row = document.createElement("div");
-    row.className = "button-row";
-    const label = document.createElement("span");
-    label.textContent = buttonLabel(key);
+    row.className = "key-row" + (key === hit ? " hit" : "");
+    row.innerHTML = `<span class="key-name"><b></b><small></small></span>`;
+    row.querySelector("b").textContent = info.title;
+    row.querySelector("small").textContent = info.detail;
     const sel = document.createElement("select");
+    sel.add(new Option("– nicht belegt –", ""));
     for (const [v, l] of BUTTON_ACTIONS) sel.add(new Option(l, v));
-    sel.value = map[key];
-    sel.addEventListener("change", () => { S.settings.buttons[key] = sel.value; saveSettings(); });
+    sel.value = map[key] ?? "";
+    sel.addEventListener("change", () => {
+      const m = deviceButtons(dev);
+      if (sel.value) m[key] = sel.value; else delete m[key];
+      saveSettings();
+    });
     const del = document.createElement("button");
     del.type = "button";
     del.className = "icon-btn";
-    del.title = "Zuordnung entfernen";
+    del.title = "Taste entfernen";
     del.innerHTML = icon("trash");
-    del.addEventListener("click", () => { delete S.settings.buttons[key]; saveSettings(); renderButtonMap(); });
-    row.append(label, sel, del);
+    del.addEventListener("click", () => {
+      delete deviceButtons(dev)[key];
+      keysUi.seen.delete(key);
+      saveSettings();
+      renderKeys();
+    });
+    row.append(sel, del);
     box.append(row);
+    if (key === hit) setTimeout(() => row.classList.remove("hit"), 900);
   }
 }
 
-// ===================================================================== Scannertasten
-/** Fragt die Tasten des Scanners regelmäßig ab (nur USB-Geräte, die Tasten
- *  melden). Eine unbekannte Taste wird beim ersten Druck zugeordnet. */
-let buttonPoll = null;
-async function buttonLoop() {
-  for (;;) {
-    await sleep(1200);
-    const dev = S.device;
-    if (!dev || !S.caps?.buttons || isNetwork(dev) || S.busy || document.querySelector("dialog[open]")) continue;
-    buttonPoll = invoke("poll_buttons", { device: dev });
-    let key = null;
-    try { key = await buttonPoll; } catch { /* Gerät kurz weg */ }
-    buttonPoll = null;
-    if (key && dev === S.device && !S.busy) await onScannerButton(key);
+$("#keys-daemon").addEventListener("change", async (e) => {
+  const on = e.target.checked;
+  // Der Wächter fragt den Standard-Scanner ab
+  if (on && !S.settings.scanner && keysUi.device) {
+    S.settings.scanner = keysUi.device;
+    S.settings.scannerName = knownDevices().find((d) => d.id === keysUi.device)?.name ?? null;
+    await saveSettings();
   }
-}
-
-async function onScannerButton(key) {
-  let action = S.settings.buttons?.[key];
-  if (!action) {
-    action = await chooseButtonAction(key);
-    if (!action) return;
-    S.settings.buttons = { ...(S.settings.buttons ?? {}), [key]: action };
-    saveSettings();
+  try {
+    await invoke("set_button_daemon", { enabled: on });
+    S.settings.buttonDaemon = on;
+    toast(on ? "Die Tasten öffnen CopyScan jetzt auch, wenn die App geschlossen ist." : "Hintergrunddienst für die Tasten beendet.");
+  } catch (err) {
+    e.target.checked = !on;
+    fail("Einstellung nicht möglich", err);
   }
-  runButtonAction(action);
-}
-
-function chooseButtonAction(key) {
-  const dlg = $("#button-dlg");
-  $("#button-dlg-title").textContent = `${buttonLabel(key)} am Scanner`;
-  const sel = $("#button-dlg-action");
-  sel.innerHTML = "";
-  for (const [v, l] of BUTTON_ACTIONS) sel.add(new Option(l, v));
-  sel.value = "copy";
-  dlg.returnValue = "";
-  dlg.showModal();
-  sel.focus();
-  return new Promise((res) => dlg.addEventListener("close", () => res(dlg.returnValue === "ok" ? sel.value : null), { once: true }));
-}
+});
 
 function runButtonAction(action) {
   // Wartet das Auftragsfeld auf „weiter“ (z. B. Rückseite scannen), gilt
@@ -1714,8 +1844,9 @@ async function init() {
   findPrinters();
   // Update-Prüfung erst nach der Gerätesuche – die hat Vorrang
   setTimeout(() => { if (S.settings.updateCheck !== false) checkUpdate(); }, 4000);
-  await findDevices();
+  handleStartupButton();
   buttonLoop();
+  await findDevices();
 }
 
 init().catch((e) => fail("Start fehlgeschlagen", e));

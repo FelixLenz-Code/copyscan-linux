@@ -173,7 +173,7 @@ pub fn discover(on_found: impl Fn(&Device) + Sync) -> Vec<Device> {
     tidy_devices(found.into_inner().unwrap())
 }
 
-fn is_network(id: &str) -> bool {
+pub fn is_network(id: &str) -> bool {
     id.starts_with("escl:") || id.starts_with("airscan:") || id.starts_with("net:") || id.contains(":net")
 }
 
@@ -291,30 +291,63 @@ fn current_value(out: &str, opt: &str) -> Option<String> {
     found
 }
 
-/// Fragt die Tasten des Scanners ab. Liefert eine Kennung der gedrückten
-/// Taste ("t3" für target 3, sonst "b1"/"b2") oder `None`.
-///
-/// pixma merkt sich einen Tastendruck, bis er gelesen wird; `scanimage -A`
-/// liest dabei alle Optionen und damit auch die Tasten.
-pub fn poll_buttons(device: &str) -> Option<String> {
+/// Rohwerte der Tastenoptionen (pixma: button-1, button-2, target).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ButtonValues {
+    pub button1: u32,
+    pub button2: u32,
+    pub target: u32,
+}
+
+impl ButtonValues {
+    /// Kennung der Taste, z. B. "b1-t3"; `None`, wenn nichts gedrückt ist.
+    pub fn key(&self) -> Option<String> {
+        let b = if self.button1 != 0 { 1 } else if self.button2 != 0 { 2 } else { return None };
+        Some(if self.target != 0 { format!("b{b}-t{}", self.target) } else { format!("b{b}") })
+    }
+}
+
+/// Liest die Tasten des Scanners (`scanimage -A`, ~0,9 s beim 8800F).
+pub fn read_buttons(device: &str) -> Option<ButtonValues> {
     let out = run_with_timeout(Command::new("scanimage").args(["-A", "-d", device]), Duration::from_secs(15)).ok()?;
     parse_buttons(&out)
 }
 
-fn parse_buttons(out: &str) -> Option<String> {
-    let pressed = |v: Option<String>| {
-        v.map(|v| !matches!(v.to_lowercase().as_str(), "" | "0" | "no" | "false")).unwrap_or(false)
+fn parse_buttons(out: &str) -> Option<ButtonValues> {
+    let num = |opt: &str| -> Option<u32> {
+        current_value(out, opt).map(|v| match v.to_lowercase().as_str() {
+            "yes" | "true" => 1,
+            "no" | "false" => 0,
+            x => x.parse().unwrap_or(0),
+        })
     };
-    let b1 = pressed(current_value(out, "button-1"));
-    let b2 = pressed(current_value(out, "button-2"));
-    if !b1 && !b2 {
+    let button1 = num("button-1");
+    let button2 = num("button-2");
+    if button1.is_none() && button2.is_none() {
         return None;
     }
-    let target = current_value(out, "target").and_then(|v| v.parse::<u32>().ok()).filter(|t| *t > 0);
-    Some(match target {
-        Some(t) => format!("t{t}"),
-        None => if b1 { "b1".into() } else { "b2".into() },
-    })
+    Some(ButtonValues { button1: button1.unwrap_or(0), button2: button2.unwrap_or(0), target: num("target").unwrap_or(0) })
+}
+
+/// Erkennt Tastendrücke an der *Änderung* der Werte. pixma hält einen Druck
+/// über mehrere Abfragen fest (gemessen am 8800F: 1, 1, dann 0) – jedes
+/// Lesen als neuen Druck zu werten, löste dieselbe Taste mehrfach aus. Die
+/// erste Abfrage gilt nur als Ausgangslage.
+#[derive(Default)]
+pub struct ButtonTracker {
+    prev: Option<ButtonValues>,
+}
+
+impl ButtonTracker {
+    pub fn reset(&mut self) {
+        self.prev = None;
+    }
+
+    pub fn update(&mut self, now: ButtonValues) -> Option<String> {
+        let fresh = matches!(&self.prev, Some(p) if *p != now);
+        self.prev = Some(now.clone());
+        if fresh { now.key() } else { None }
+    }
 }
 
 /// Laufender Scan, damit er abgebrochen werden kann.
@@ -518,13 +551,26 @@ mod tests {
 
     #[test]
     fn tasten_lesen() {
-        let idle = "    --button-update [inactive]\n    --button-1 0..255 [0] [read-only]\n    --button-2 0..255 [0] [read-only]\n    --target 0..255 [0] [read-only]\n";
-        assert_eq!(parse_buttons(idle), None);
-        let copy = "    --button-1 0..255 [1] [read-only]\n    --button-2 0..255 [0] [read-only]\n    --target 0..255 [3] [read-only]\n";
-        assert_eq!(parse_buttons(copy).as_deref(), Some("t3"));
+        let idle = "    --button-update [advanced]\n    --button-1 <int> [0] [read-only]\n    --button-2 <int> [0] [read-only]\n    --target <int> [0] [read-only]\n";
+        assert_eq!(parse_buttons(idle).unwrap().key(), None);
+        let copy = "    --button-1 <int> [1] [read-only]\n    --button-2 <int> [0] [read-only]\n    --target <int> [3] [read-only]\n";
+        assert_eq!(parse_buttons(copy).unwrap().key().as_deref(), Some("b1-t3"));
         let yesno = "    --button-2[=(yes|no)] [yes] [read-only]\n";
-        assert_eq!(parse_buttons(yesno).as_deref(), Some("b2"));
+        assert_eq!(parse_buttons(yesno).unwrap().key().as_deref(), Some("b2"));
         assert!(parse_capabilities(copy).buttons);
+        assert!(parse_buttons("    --mode Color|Gray [Color]\n").is_none());
+    }
+
+    #[test]
+    fn tastendruck_nur_bei_aenderung() {
+        let v = |b1, t| ButtonValues { button1: b1, button2: 0, target: t };
+        let mut tr = ButtonTracker::default();
+        assert_eq!(tr.update(v(1, 0)), None); // Ausgangslage, kein Druck
+        assert_eq!(tr.update(v(1, 0)), None); // festgehalten
+        assert_eq!(tr.update(v(0, 0)), None);
+        assert_eq!(tr.update(v(1, 3)).as_deref(), Some("b1-t3"));
+        assert_eq!(tr.update(v(1, 3)), None); // derselbe Druck, noch einmal gelesen
+        assert_eq!(tr.update(v(1, 5)).as_deref(), Some("b1-t5")); // andere Taste
     }
 
     #[test]
@@ -550,5 +596,25 @@ mod live {
         let t = std::time::Instant::now();
         let all = super::discover(|d| println!("{:>6} ms  {}  ({})", t.elapsed().as_millis(), d.name, d.id));
         println!("fertig nach {} ms: {:?}", t.elapsed().as_millis(), all.iter().map(|d| &d.name).collect::<Vec<_>>());
+    }
+}
+
+/// Tasten live beobachten: `COPYSCAN_DEVICE=pixma:04A91901 COPYSCAN_POLLS=8 cargo test buttons_live -- --ignored --nocapture`
+#[cfg(test)]
+mod buttons_live {
+    #[test]
+    #[ignore]
+    fn buttons_live() {
+        let Ok(dev) = std::env::var("COPYSCAN_DEVICE") else { return };
+        let n: usize = std::env::var("COPYSCAN_POLLS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let mut tr = super::ButtonTracker::default();
+        let mut presses = 0;
+        for i in 0..n {
+            let v = super::read_buttons(&dev).expect("Tastenwerte");
+            let p = tr.update(v.clone());
+            presses += p.is_some() as usize;
+            println!("{i:>3}: {v:?} -> {p:?}");
+        }
+        println!("{presses} Druck/Drücke erkannt");
     }
 }

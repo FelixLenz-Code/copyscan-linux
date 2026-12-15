@@ -35,8 +35,10 @@ pub struct Settings {
     pub auto_orient: bool,
     /// leere Seiten beim Einzug überspringen
     pub skip_blank: bool,
-    /// Tasten am Scanner: Tastenkennung -> Aktion
-    pub buttons: BTreeMap<String, String>,
+    /// Tasten am Scanner je Gerät: Geräte-ID -> (Tastenkennung -> Aktion)
+    pub scanner_buttons: BTreeMap<String, BTreeMap<String, String>>,
+    /// Tasten auch bei geschlossener App abfragen (Wächter im Autostart)
+    pub button_daemon: bool,
     /// Drucken: "actual" (100 %) | "fill" (Blatt füllen)
     pub print_scale: String,
     /// Seiten pro Blatt
@@ -63,12 +65,23 @@ impl Default for Settings {
             pdf_compact: false,
             auto_orient: true,
             skip_blank: true,
-            buttons: BTreeMap::new(),
+            scanner_buttons: BTreeMap::new(),
+            button_daemon: false,
             print_scale: "actual".into(),
             nup: 1,
             duplex: false,
         }
     }
+}
+
+/// Konfigurationsordner wie Tauris `app_config_dir` – auch ohne laufende
+/// Tauri-App (für den Tasten-Wächter).
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    base.join("de.felixlenz.copyscan")
 }
 
 pub struct Store {

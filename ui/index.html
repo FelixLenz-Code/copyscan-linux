@@ -288,9 +288,9 @@
           <span class="switch-ui"></span>
         </label>
       </div>
-      <div class="field" id="set-buttons-wrap"><span>Tasten am Scanner</span>
-        <div class="button-map" id="set-buttons"></div>
-        <small class="field-hint">Eine neue Taste am Scanner drücken: CopyScan fragt, was sie tun soll.</small>
+      <div class="field"><span>Tasten am Scanner</span>
+        <button type="button" class="btn" id="set-keys">Tasten einrichten …</button>
+        <small class="field-hint" id="set-keys-hint"></small>
       </div>
       <div class="field"><span>Updates</span>
         <label class="switch">
@@ -304,15 +304,21 @@
     </form>
   </dialog>
 
-  <dialog id="button-dlg">
+  <dialog id="keys-dlg">
     <form method="dialog" class="dlg">
-      <h2 id="button-dlg-title">Neue Taste am Scanner</h2>
-      <p>Was soll passieren, wenn diese Taste gedrückt wird? Das lässt sich später in den Einstellungen ändern.</p>
-      <label class="field"><span>Aktion</span><select id="button-dlg-action"></select></label>
-      <div class="dlg-buttons">
-        <button class="btn" value="cancel">Abbrechen</button>
-        <button class="btn btn-primary" value="ok">Zuordnen und ausführen</button>
+      <h2>Tasten am Scanner</h2>
+      <label class="field"><span>Scanner</span><select id="keys-device"></select></label>
+      <div class="keys-live" id="keys-live" data-state="wait">
+        <span class="dot"></span>
+        <span class="keys-live-text"><b id="keys-live-title">Drücke eine Taste am Scanner</b><small id="keys-live-values">Verbinde …</small></span>
       </div>
+      <div class="keys-list" id="keys-list"></div>
+      <label class="switch">
+        <input type="checkbox" id="keys-daemon">
+        <span class="switch-text"><b>App per Taste öffnen</b><small>Ein kleiner Hintergrunddienst startet CopyScan, wenn eine Taste gedrückt wird – auch nach dem Neustart.</small></span>
+        <span class="switch-ui"></span>
+      </label>
+      <div class="dlg-buttons"><button class="btn btn-primary" value="ok">Fertig</button></div>
     </form>
   </dialog>
 

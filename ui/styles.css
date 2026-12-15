@@ -794,3 +794,21 @@ dialog::backdrop { background: rgba(15, 14, 12, .35); }
 .button-row > span { font-size: 13px; color: var(--text-2); }
 .button-row select { width: 100%; }
 .tile-scan .tile-hit { padding-right: 56px; }
+
+/* Tasten einrichten */
+#keys-dlg { width: min(520px, calc(100vw - 48px)); }
+.keys-live { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-2); }
+.keys-live .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-3); flex: none; transition: background-color .15s, transform .15s; }
+.keys-live[data-state="ok"] .dot { background: var(--accent); }
+.keys-live[data-state="hit"] .dot { background: var(--accent); transform: scale(1.6); }
+.keys-live[data-state="off"] .dot { background: #c0533a; }
+.keys-live-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.keys-live-text small { font: 12px/1.4 ui-monospace, "DejaVu Sans Mono", monospace; color: var(--text-3); }
+.keys-list { display: flex; flex-direction: column; gap: 6px; }
+.keys-list:empty { display: none; }
+.key-row { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--r-sm); transition: background-color .3s; }
+.key-row.hit { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.key-name { display: flex; flex-direction: column; }
+.key-name b { font-weight: 600; }
+.key-name small { font: 11px ui-monospace, "DejaVu Sans Mono", monospace; color: var(--text-3); }
+.key-row select { width: 100%; }

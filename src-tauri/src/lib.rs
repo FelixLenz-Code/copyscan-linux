@@ -5,6 +5,7 @@
 //! damit große Scans nicht als JSON durch die IPC müssen.
 
 mod analyze;
+mod daemon;
 mod imaging;
 mod ocr;
 mod page;
@@ -41,6 +42,8 @@ struct AppState {
     next_batch: AtomicU64,
     scan: sane::ScanHandle,
     scanning: AtomicBool,
+    /// Tastenerkennung je Gerät
+    buttons: Mutex<HashMap<String, sane::ButtonTracker>>,
 }
 
 impl AppState {
@@ -160,13 +163,64 @@ async fn features() -> Result<ocr::Features, String> {
     blocking(|| Ok(ocr::features())).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ButtonPoll {
+    /// Rohwerte (für die Anzeige beim Einrichten)
+    values: Option<sane::ButtonValues>,
+    /// neu gedrückte Taste
+    pressed: Option<String>,
+}
+
 /// Tasten am Scanner abfragen; nie während eines Scans.
 #[tauri::command]
-async fn poll_buttons(app: AppHandle, device: String) -> Result<Option<String>, String> {
+async fn poll_buttons(app: AppHandle, device: String) -> Result<ButtonPoll, String> {
     if app.state::<AppState>().scanning.load(Ordering::SeqCst) {
-        return Ok(None);
+        return Ok(ButtonPoll { values: None, pressed: None });
     }
-    blocking(move || Ok(sane::poll_buttons(&device))).await
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let values = sane::read_buttons(&device);
+        let mut trackers = state.buttons.lock().unwrap();
+        let tracker = trackers.entry(device).or_default();
+        let pressed = match &values {
+            Some(v) => tracker.update(v.clone()),
+            None => {
+                tracker.reset();
+                None
+            }
+        };
+        Ok(ButtonPoll { values, pressed })
+    })
+    .await
+}
+
+/// Nach einem Scan sind die Tastenwerte womöglich veraltet: neu einpendeln.
+fn reset_buttons(state: &AppState) {
+    state.buttons.lock().unwrap().values_mut().for_each(|t| t.reset());
+}
+
+/// Tasten-Wächter (App per Scannertaste öffnen) ein- oder ausschalten.
+#[tauri::command]
+async fn set_button_daemon(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.button_daemon = enabled;
+        state.store.save(&s).map_err(err)?;
+    }
+    daemon::set_enabled(enabled).map_err(err)
+}
+
+#[derive(Serialize)]
+struct StartupButton {
+    key: String,
+    device: Option<String>,
+}
+
+/// Taste (und Scanner), mit der der Wächter die App gestartet hat.
+#[tauri::command]
+fn startup_button() -> Option<StartupButton> {
+    daemon::startup_button().map(|(key, device)| StartupButton { key, device })
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +341,7 @@ async fn scan(app: AppHandle, args: ScanArgs) -> Result<Vec<PageInfo>, String> {
     })
     .await;
     state.scanning.store(false, Ordering::SeqCst);
+    reset_buttons(&state);
     result
 }
 
@@ -645,6 +700,11 @@ fn serve_image(app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
 //  Start
 // ---------------------------------------------------------------------------
 
+/// Tasten-Wächter ohne Fenster (`copyscan-linux --buttons-daemon`).
+pub fn buttons_daemon() {
+    daemon::run()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tmpdir = std::env::temp_dir().join(format!("copyscan_linux_{}", std::process::id()));
@@ -669,7 +729,10 @@ pub fn run() {
                 next_batch: AtomicU64::new(1),
                 scan: sane::ScanHandle::default(),
                 scanning: AtomicBool::new(false),
+                buttons: Mutex::new(HashMap::new()),
             });
+            // Wächter pausiert, solange die App offen ist
+            daemon::mark_gui(true);
             #[cfg(debug_assertions)]
             update::selftest(app.handle());
             Ok(())
@@ -703,6 +766,8 @@ pub fn run() {
             printer_duplex,
             features,
             poll_buttons,
+            set_button_daemon,
+            startup_button,
             detect_crop,
             compose_card,
             scan,
@@ -724,6 +789,7 @@ pub fn run() {
         .expect("Tauri-Anwendung konnte nicht starten")
         .run(move |_app, event| {
             if let tauri::RunEvent::Exit = event {
+                daemon::mark_gui(false);
                 let _ = std::fs::remove_dir_all(&tmp_cleanup);
             }
         });

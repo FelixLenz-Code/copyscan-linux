@@ -31,7 +31,7 @@ als durchsuchbares PDF. Alles läuft offline auf dem eigenen Rechner.
 | **Kopieren mit einer Taste**<br>Enter scannt und druckt sofort. Exemplare stellst du direkt auf der Kachel ein, Einzug-Scanner kopieren alle Blätter. | <img src="docs/screenshots/start-dark.png" width="300" alt="Startseite, dunkel"> |
 | **Ausweiskopie**<br>Vorder- und Rückseite nacheinander scannen. CopyScan schneidet die Karte aus und setzt beide Seiten in Originalgröße untereinander auf ein Blatt. | <img src="docs/screenshots/ausweis.png" width="300" alt="Ausweiskopie"> |
 | **Vergrößern, 2 auf 1, beidseitig**<br>100 % oder Blatt füllen (etwa A5 auf A4), zwei Seiten pro Blatt und Duplex, wenn der Drucker es kann. | |
-| **Tasten am Scanner**<br>Die Tasten am Gerät starten Kopie, Scan oder PDF, zum Beispiel beim Canon CanoScan 8800F. Eine neue Taste ordnest du beim ersten Drücken zu. | |
+| **Tasten am Scanner**<br>Die Tasten am Gerät starten Kopie, Scan oder PDF, zum Beispiel beim Canon CanoScan 8800F. Unter Einstellungen › Tasten am Scanner drückst du jede Taste, siehst, welche es ist, und legst ihre Funktion fest – je Scanner. Auf Wunsch öffnet eine Taste die App auch, wenn sie geschlossen ist. | |
 
 ## Scannen und PDF
 
@@ -109,6 +109,7 @@ cargo test             # Bildverarbeitung, PDF, SANE-Parser, Seitenanalyse
 | `src-tauri/src/ocr.rs` | Tesseract: Texterkennung und Leserichtung |
 | `src-tauri/src/page.rs` | Seite mit nicht-destruktiver Bearbeitung und Caches |
 | `src-tauri/src/sane.rs` | Scanner und Scannertasten über `scanimage` |
+| `src-tauri/src/daemon.rs` | Tasten-Wächter: öffnet die App per Scannertaste |
 | `src-tauri/src/printing.rs` | Drucken über `lp` (2 auf 1, Duplex) |
 | `src-tauri/src/pdf.rs` | PDF mit Textebene, verlustfrei oder kompakt |
 | `src-tauri/src/update.rs` | Updater (GitHub, signierte AppImages) |
