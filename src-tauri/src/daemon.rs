@@ -116,6 +116,7 @@ pub fn run() {
         trackers.retain(|d, _| devices.iter().any(|(x, _)| *x == d));
         for (device, map) in devices {
             let tracker = trackers.entry(device.clone()).or_default();
+            tracker.set_numbered(map.keys().any(|k| k.contains("-t")));
             let Some(values) = sane::read_buttons(device) else {
                 tracker.reset(); // nicht angeschlossen
                 continue;

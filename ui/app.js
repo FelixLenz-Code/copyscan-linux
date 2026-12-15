@@ -1515,6 +1515,9 @@ function onScannerButton(dev, key, { startup = false } = {}) {
   const action = S.settings.scannerButtons?.[dev]?.[key];
   if (!action) {
     if (startup) return openKeys();
+    // Ohne Nummer (button-1, target 0) kann es eine Statusmeldung des
+    // Treibers sein – dafür keinen Hinweis zeigen.
+    if (!/-t\d+$/.test(key)) return;
     // höchstens alle 10 s derselbe Hinweis
     if (Date.now() - (unassignedToast.get(key) ?? 0) > 10000) {
       unassignedToast.set(key, Date.now());
@@ -1617,6 +1620,15 @@ function renderKeys(hit) {
   const dev = keysUi.device;
   if (!dev) return;
   const map = S.settings.scannerButtons?.[dev] ?? {};
+  // Liefert der Scanner Tastennummern, sind Meldungen ohne Nummer keine
+  // Tasten (Statusmeldungen des Treibers) – solche Einträge entfernen.
+  const numbered = (k) => /-t\d+$/.test(k);
+  if ([...Object.keys(map), ...keysUi.seen].some(numbered)) {
+    let dropped = false;
+    for (const k of Object.keys(map)) if (!numbered(k)) { delete map[k]; dropped = true; }
+    for (const k of [...keysUi.seen]) if (!numbered(k)) keysUi.seen.delete(k);
+    if (dropped) saveSettings();
+  }
   const keys = [...new Set([...Object.keys(map), ...keysUi.seen])].sort((a, b) => a.localeCompare(b, "de", { numeric: true }));
   for (const key of keys) {
     const info = keyInfo(key);

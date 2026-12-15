@@ -1,6 +1,6 @@
 [package]
 name = "copyscan-linux"
-version = "2.2.1"
+version = "2.2.2"
 description = "Kopieren, Scannen und PDF für Linux (SANE + CUPS)"
 authors = ["Felix Lenz"]
 license = "MIT"

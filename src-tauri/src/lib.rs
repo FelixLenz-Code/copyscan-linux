@@ -181,8 +181,13 @@ async fn poll_buttons(app: AppHandle, device: String) -> Result<ButtonPoll, Stri
     blocking(move || {
         let state = app.state::<AppState>();
         let values = sane::read_buttons(&device);
+        // Belegung mit Tastennummern: Meldungen ohne Nummer sind keine Tasten
+        let numbered = state.settings.lock().unwrap().scanner_buttons.get(&device)
+            .map(|m| m.keys().any(|k| k.contains("-t")))
+            .unwrap_or(false);
         let mut trackers = state.buttons.lock().unwrap();
         let tracker = trackers.entry(device).or_default();
+        tracker.set_numbered(numbered);
         let pressed = match &values {
             Some(v) => tracker.update(v.clone()),
             None => {

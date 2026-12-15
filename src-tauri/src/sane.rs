@@ -329,24 +329,53 @@ fn parse_buttons(out: &str) -> Option<ButtonValues> {
     Some(ButtonValues { button1: button1.unwrap_or(0), button2: button2.unwrap_or(0), target: num("target").unwrap_or(0) })
 }
 
-/// Erkennt Tastendrücke an der *Änderung* der Werte. pixma hält einen Druck
-/// über mehrere Abfragen fest (gemessen am 8800F: 1, 1, dann 0) – jedes
-/// Lesen als neuen Druck zu werten, löste dieselbe Taste mehrfach aus. Die
-/// erste Abfrage gilt nur als Ausgangslage.
+/// Erkennt Tastendrücke an der *Änderung* der Werte.
+///
+/// Am CanoScan 8800F gemessen:
+/// - pixma hält einen Druck über mehrere Abfragen fest und liest ihn dabei
+///   mitunter flackernd (target 1 → 0 → 1). Derselbe Druck darf nur einmal
+///   zählen, daher eine kurze Sperre je Taste.
+/// - Echte Tasten tragen eine Nummer in `target` (1, 4, 5, 6, 7). Etwa alle
+///   20 s meldet der Treiber zusätzlich „button-1“ mit target 0 – eine
+///   Statusmeldung des Scanners, keine Taste. Sobald ein Gerät Nummern
+///   liefert, werden Meldungen ohne Nummer ignoriert. Scanner ohne Nummern
+///   (nur zwei Tasten) funktionieren weiter über button-1/button-2.
 #[derive(Default)]
 pub struct ButtonTracker {
     prev: Option<ButtonValues>,
+    /// Gerät liefert Tastennummern (target)
+    numbered: bool,
+    last: Option<(String, std::time::Instant)>,
 }
 
 impl ButtonTracker {
+    /// Ausgangslage neu einlesen (nach Scan, Gerätewechsel …).
     pub fn reset(&mut self) {
         self.prev = None;
     }
 
+    /// Vorwissen: Das Gerät liefert Tastennummern (z. B. aus der Belegung).
+    pub fn set_numbered(&mut self, yes: bool) {
+        self.numbered |= yes;
+    }
+
     pub fn update(&mut self, now: ButtonValues) -> Option<String> {
-        let fresh = matches!(&self.prev, Some(p) if *p != now);
+        let changed = matches!(&self.prev, Some(p) if *p != now);
         self.prev = Some(now.clone());
-        if fresh { now.key() } else { None }
+        if now.target != 0 {
+            self.numbered = true;
+        }
+        if !changed || (self.numbered && now.target == 0) {
+            return None;
+        }
+        let key = now.key()?;
+        if let Some((k, t)) = &self.last {
+            if *k == key && t.elapsed() < Duration::from_secs(4) {
+                return None; // derselbe Druck, flackernd nachgelesen
+            }
+        }
+        self.last = Some((key.clone(), std::time::Instant::now()));
+        Some(key)
     }
 }
 
@@ -565,12 +594,34 @@ mod tests {
     fn tastendruck_nur_bei_aenderung() {
         let v = |b1, t| ButtonValues { button1: b1, button2: 0, target: t };
         let mut tr = ButtonTracker::default();
-        assert_eq!(tr.update(v(1, 0)), None); // Ausgangslage, kein Druck
-        assert_eq!(tr.update(v(1, 0)), None); // festgehalten
+        assert_eq!(tr.update(v(0, 0)), None); // Ausgangslage
+        assert_eq!(tr.update(v(1, 4)).as_deref(), Some("b1-t4"));
+        assert_eq!(tr.update(v(1, 4)), None); // festgehalten
         assert_eq!(tr.update(v(0, 0)), None);
-        assert_eq!(tr.update(v(1, 3)).as_deref(), Some("b1-t3"));
-        assert_eq!(tr.update(v(1, 3)), None); // derselbe Druck, noch einmal gelesen
         assert_eq!(tr.update(v(1, 5)).as_deref(), Some("b1-t5")); // andere Taste
+    }
+
+    #[test]
+    fn mitschrift_8800f() {
+        // echte Folge vom 8800F: Statusmeldungen (target 0) und ein
+        // flackernd gelesener Druck der Taste mit target 1
+        let v = |b1, b2, t| ButtonValues { button1: b1, button2: b2, target: t };
+        let mut tr = ButtonTracker::default();
+        tr.set_numbered(true);
+        let seq = [v(0, 0, 0), v(1, 0, 0), v(0, 0, 0), v(1, 0, 4), v(0, 0, 0), v(0, 1, 7), v(0, 0, 0),
+                   v(1, 0, 1), v(1, 0, 0), v(1, 0, 1), v(0, 0, 0), v(1, 0, 0), v(0, 0, 0)];
+        let got: Vec<String> = seq.into_iter().filter_map(|x| tr.update(x)).collect();
+        assert_eq!(got, vec!["b1-t4", "b2-t7", "b1-t1"]);
+    }
+
+    #[test]
+    fn ohne_nummern_zaehlen_button_1_und_2() {
+        let v = |b1, b2| ButtonValues { button1: b1, button2: b2, target: 0 };
+        let mut tr = ButtonTracker::default();
+        assert_eq!(tr.update(v(0, 0)), None);
+        assert_eq!(tr.update(v(1, 0)).as_deref(), Some("b1"));
+        assert_eq!(tr.update(v(0, 0)), None);
+        assert_eq!(tr.update(v(0, 1)).as_deref(), Some("b2"));
     }
 
     #[test]
@@ -608,6 +659,7 @@ mod buttons_live {
         let Ok(dev) = std::env::var("COPYSCAN_DEVICE") else { return };
         let n: usize = std::env::var("COPYSCAN_POLLS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let mut tr = super::ButtonTracker::default();
+        tr.set_numbered(std::env::var("COPYSCAN_NUMBERED").is_ok());
         let mut presses = 0;
         for i in 0..n {
             let v = super::read_buttons(&dev).expect("Tastenwerte");
