@@ -380,16 +380,46 @@ def autorotate(img, skew_angle=0.0):
     return img
 
 
+# Schwarzpunkt-Suche: dieser Anteil der dunkelsten Pixel wird reines Schwarz.
+# Die Obergrenze schützt Seiten ohne echtes Schwarz (z. B. nur Bleistift oder
+# farbige Grafik) davor, dass ihr dunkelster Ton künstlich auf Schwarz fällt.
+BLACK_PERCENTILE = 0.005
+BLACK_POINT_MAX = 110
+# Mitteltöne nach dem Schwarzpunkt leicht absenken: Kantenpixel der Schrift
+# werden dunkler, die Buchstaben satter, ohne dass Weiß sich verändert.
+TEXT_GAMMA = 1.4
+
+
+def _black_point(img):
+    """Helligkeit, unter der die dunkelsten BLACK_PERCENTILE der Pixel liegen."""
+    hist = img.convert("L").histogram()
+    limit = sum(hist) * BLACK_PERCENTILE
+    seen = 0
+    for value, count in enumerate(hist):
+        seen += count
+        if seen >= limit:
+            return min(value, BLACK_POINT_MAX)
+    return 0
+
+
 def whiten_document(img):
-    """Hintergrund weißen: Beleuchtung/Farbstich ausgleichen, Papier auf Weiß
-    ziehen, Schrift mit sanftem Kontrast und Schärfen herausarbeiten."""
-    from PIL import ImageEnhance, ImageFilter
+    """Dokument-Optik: Beleuchtung/Farbstich ausgleichen, Papier auf Weiß und
+    Schrift auf Schwarz ziehen, Kanten leicht nachschärfen.
+
+    Der 8800F (und die meisten Flachbettscanner) liefert gedruckte Schrift nur
+    als Mittelgrau (~90 von 255) auf bläulich-grauem Papier (~235). Der frühere
+    pauschale Kontrast 1.15 machte daraus bestenfalls Dunkelgrau; erst ein
+    echter Schwarzpunkt gibt der Schrift Druckqualität."""
+    from PIL import ImageFilter
     img = flatten_background(img)
-    # Sanfter Kontrast, damit die Schrift kräftig wird, ohne die (bereits
-    # weißen) Papierflächen zu verfärben – anders als autocontrast pro Kanal.
-    img = ImageEnhance.Contrast(img).enhance(1.15)
-    # UnsharpMask mit Schwellwert schärft Kanten, ohne feines Rauschen zu betonen
-    img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=80, threshold=3))
+    bp = _black_point(img)
+    span = 255 - bp
+    lut = [0 if v <= bp else int(round(255 * ((v - bp) / span) ** TEXT_GAMMA))
+           for v in range(256)]
+    img = img.point(lut * 3)
+    # Kleiner Radius: schärft die Buchstabenkanten, ohne Lichthöfe um die
+    # nun tiefschwarze Schrift zu erzeugen.
+    img = img.filter(ImageFilter.UnsharpMask(radius=1, percent=60, threshold=2))
     return img
 
 
@@ -419,7 +449,10 @@ class Page:
         self.contrast = 1.0
         self.brightness = 1.0
         self.autorotate = False  # Schräglage automatisch geraderücken
-        self.autowhite = False   # Hintergrund automatisch weißen
+        # Hintergrund automatisch weißen: standardmäßig an, denn der Rohscan
+        # ist flau (graue Schrift, grau-blaues Papier). Bei S/W-Scans sinnlos.
+        self._default_autowhite = scan_mode != "Lineart"
+        self.autowhite = self._default_autowhite
         self._base = None        # gecachtes, verkleinertes Rohbild (für Vorschau)
         self._dpi = None
         # Zwischenspeicher für den teuren Geometrie-/Enhance-Schritt, damit er
@@ -523,7 +556,7 @@ class Page:
         self.contrast = 1.0
         self.brightness = 1.0
         self.autorotate = False
-        self.autowhite = False
+        self.autowhite = self._default_autowhite
 
     def output_entry(self):
         """(Pfad, Formatname) für die Ausgabe. Zugeschnittene Seiten weichen vom
