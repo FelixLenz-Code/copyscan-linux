@@ -24,6 +24,8 @@ pub struct Settings {
     pub theme: String,
     /// Ordner, in dem zuletzt ein PDF gespeichert wurde
     pub last_dir: Option<String>,
+    /// beim Start still nach einer neuen Version auf GitHub sehen
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             quality: 4,
             theme: "system".into(),
             last_dir: None,
+            update_check: true,
         }
     }
 }

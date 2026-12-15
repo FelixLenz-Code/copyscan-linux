@@ -1266,6 +1266,8 @@ function openSettings() {
     applyTheme();
     saveSettings();
   });
+  $("#set-update-check").checked = st.updateCheck !== false;
+  invoke("app_version").then((v) => ($("#set-version").textContent = `Installiert: Version ${v}`)).catch(() => {});
   $("#settings").showModal();
   $("#settings .btn-primary").focus();
 }
@@ -1290,6 +1292,78 @@ $("#set-printer").addEventListener("change", (e) => {
   renderDevices();
 });
 $("#open-settings").addEventListener("click", openSettings);
+$("#set-update-check").addEventListener("change", (e) => {
+  S.settings.updateCheck = e.target.checked;
+  saveSettings();
+});
+$("#set-check-now").addEventListener("click", () => {
+  $("#settings").close();
+  checkUpdate({ quiet: false });
+});
+
+// ===================================================================== Updates
+let pendingUpdate = null;
+
+function showUpdate(info) {
+  pendingUpdate = info;
+  const b = $("#update-btn");
+  b.hidden = !info;
+  if (info) {
+    $("#update-label").textContent = `Version ${info.version}`;
+    b.title = `CopyScan ${info.version} ist verfügbar (installiert: ${info.current})`;
+  }
+}
+
+/** Still prüfen (beim Start) oder ausdrücklich (Einstellungen). */
+async function checkUpdate({ quiet = true } = {}) {
+  try {
+    const info = await invoke("check_update");
+    showUpdate(info);
+    if (!quiet) {
+      if (info) offerUpdate();
+      else toast("CopyScan ist auf dem neuesten Stand.");
+    }
+  } catch (e) {
+    if (!quiet) fail("Update-Prüfung fehlgeschlagen", e);
+  }
+}
+
+async function offerUpdate() {
+  const u = pendingUpdate;
+  if (!u) return;
+  const notes = (u.notes || "").replace(/\*\*/g, "").trim();
+  const text = (notes ? notes + "\n\n" : "") + (u.canInstall
+    ? "Die App lädt das Update, prüft die Signatur und startet neu. Gescannte Seiten, die noch nicht gespeichert sind, gehen dabei verloren."
+    : "Diese Installation (z. B. .deb) wird nicht automatisch ersetzt. Die neue Version gibt es auf GitHub.");
+  const r = await ask(`CopyScan ${u.version} ist verfügbar`, text, u.canInstall
+    ? [{ label: "Später", value: "no" }, { label: "Jetzt aktualisieren", value: "yes", primary: true }]
+    : [{ label: "Später", value: "no" }, { label: "Zur Download-Seite", value: "web", primary: true }]);
+  if (r === "web") return invoke("open_releases").catch((e) => fail("Link nicht zu öffnen", e));
+  if (r !== "yes") return;
+  if (S.pages.length) {
+    const ok = await ask("Ungespeicherte Seiten", `${S.pages.length} ${plural(S.pages.length, "Seite ist", "Seiten sind")} noch nicht gespeichert und ${plural(S.pages.length, "geht", "gehen")} beim Neustart verloren.`, [
+      { label: "Abbrechen", value: "no" },
+      { label: "Trotzdem aktualisieren", value: "yes", primary: true },
+    ]);
+    if (ok !== "yes") return;
+  }
+  const b = $("#update-btn");
+  b.disabled = true;
+  const un = await listen("update-progress", (e) => {
+    const { received, total } = e.payload;
+    $("#update-label").textContent = total ? `Lädt … ${Math.round((received / total) * 100)} %` : "Lädt …";
+  });
+  try {
+    await invoke("install_update"); // startet bei Erfolg neu
+  } catch (e) {
+    fail("Update fehlgeschlagen", e);
+    showUpdate(u);
+  } finally {
+    un();
+    b.disabled = false;
+  }
+}
+$("#update-btn").addEventListener("click", offerUpdate);
 
 // ===================================================================== Tastatur
 document.addEventListener("keydown", (e) => {
@@ -1366,6 +1440,8 @@ async function init() {
   renderHome();
   await refreshPages();
   findPrinters();
+  // Update-Prüfung erst nach der Gerätesuche – die hat Vorrang
+  setTimeout(() => { if (S.settings.updateCheck !== false) checkUpdate(); }, 4000);
   await findDevices();
 }
 

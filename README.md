@@ -47,6 +47,16 @@ PDF-Seite exakt A4, A5 oder Letter, quer gedrehte Seiten werden quer
 ausgegeben. Graustufen- und Schwarzweiß-Seiten werden platzsparend als 8-
 bzw. 1-Bit-Bild gespeichert.
 
+## Updates
+
+Das AppImage aktualisiert sich selbst: Beim Start schaut CopyScan still auf
+GitHub nach einer neuen Version (abschaltbar in den Einstellungen). Ist eine
+da, erscheint oben rechts ein Hinweis; ein Klick zeigt die Neuerungen, lädt
+das Update, prüft die Signatur und startet neu. Updates sind mit einem
+eigenen Schlüssel signiert – manipulierte Dateien werden abgelehnt.
+Installationen per .deb zeigen das Update an und verweisen auf die
+Release-Seite.
+
 ## Installieren
 
 Unter [Releases](../../releases) gibt es zu jeder Version ein **AppImage**
@@ -85,15 +95,23 @@ Aufbau:
 | `src-tauri/src/sane.rs` | Scanner über `scanimage` |
 | `src-tauri/src/printing.rs` | Drucken über `lp` |
 | `src-tauri/src/pdf.rs` | verlustfreier PDF-Export |
+| `src-tauri/src/update.rs` | Updater (GitHub, signierte AppImages) |
 | `src-tauri/src/lib.rs` | Tauri-Befehle und Bild-Protokoll `cs://` |
 
 **Neue Version veröffentlichen:** Version in `src-tauri/Cargo.toml` und
-`src-tauri/tauri.conf.json` anheben, dann einen `v*`-Tag pushen:
+`src-tauri/tauri.conf.json` anheben, dann einen annotierten `v*`-Tag pushen.
+Die Tag-Nachricht wird zum Release-Text und erscheint im Update-Dialog:
 
 ```bash
-git tag v2.0.0 && git push origin v2.0.0
+git tag -a v2.1.0 -m "Kurze Beschreibung der Neuerungen"
+git push origin v2.1.0
 ```
 
-Der Workflow baut das AppImage und das .deb und legt ein Release an. Das
-AppImage wird mit der klassischen Runtime gepackt, damit auch
+Der Workflow baut AppImage und .deb, signiert das AppImage, erzeugt
+`latest.json` für den Updater und legt das Release an. Dafür braucht das
+Repository die Secrets `TAURI_SIGNING_PRIVATE_KEY` und
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (Schlüssel aus
+`tauri signer generate`). **Den privaten Schlüssel sicher aufbewahren:** Ohne
+ihn lassen sich installierte Versionen nicht mehr automatisch aktualisieren.
+Das AppImage wird mit der klassischen Runtime gepackt, damit auch
 AppImageLauncher es registrieren kann.

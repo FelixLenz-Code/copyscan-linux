@@ -10,6 +10,7 @@ mod pdf;
 mod printing;
 mod sane;
 mod settings;
+mod update;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -439,6 +440,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
             let store = Store::new(dir);
@@ -454,6 +457,8 @@ pub fn run() {
                 scan: sane::ScanHandle::default(),
                 scanning: AtomicBool::new(false),
             });
+            #[cfg(debug_assertions)]
+            update::selftest(app.handle());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("cs", |ctx, request, responder| {
@@ -492,6 +497,10 @@ pub fn run() {
             clear_pages,
             save_pdf,
             print,
+            update::app_version,
+            update::check_update,
+            update::install_update,
+            update::open_releases,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri-Anwendung konnte nicht starten")

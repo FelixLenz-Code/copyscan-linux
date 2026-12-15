@@ -13,6 +13,7 @@
     <header class="topbar">
       <div class="brand">CopyScan</div>
       <div class="devices">
+        <button class="update-btn" id="update-btn" hidden><span data-icon="download"></span><span id="update-label">Update</span></button>
         <button class="icon-btn" id="open-settings" title="Einstellungen (Strg+,)" data-icon="settings"></button>
       </div>
     </header>
@@ -242,6 +243,14 @@
         <div class="seg" id="set-theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Hell</button><button type="button" data-v="dark">Dunkel</button></div>
       </div>
       <p class="hint">Standardgeräte bleiben gespeichert, auch wenn sie gerade nicht verbunden sind.</p>
+      <div class="field"><span>Updates</span>
+        <label class="switch">
+          <input type="checkbox" id="set-update-check">
+          <span class="switch-text"><b>Beim Start nach Updates suchen</b><small id="set-version">Version …</small></span>
+          <span class="switch-ui"></span>
+        </label>
+        <button type="button" class="btn" id="set-check-now">Jetzt nach Updates suchen</button>
+      </div>
       <div class="dlg-buttons"><button class="btn btn-primary" value="ok">Fertig</button></div>
     </form>
   </dialog>

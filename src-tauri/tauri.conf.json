@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CopyScan Linux",
   "mainBinaryName": "copyscan-linux",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "identifier": "de.felixlenz.copyscan",
   "build": {
     "frontendDist": "../ui"
@@ -26,13 +26,34 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["appimage", "deb"],
+    "targets": [
+      "appimage",
+      "deb"
+    ],
     "category": "Utility",
     "shortDescription": "Kopieren, Scannen und PDF für Linux",
     "longDescription": "Verbindet einen SANE-Scanner mit einem CUPS-Drucker: kopieren, scannen, nachbearbeiten und als PDF speichern.",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
     "linux": {
-      "deb": { "depends": ["sane-utils", "cups-client"] }
+      "deb": {
+        "depends": [
+          "sane-utils",
+          "cups-client"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE3NEVGNEY1QTFDOEVDN0MKUldSODdNaWg5ZlJPcDhDNWV3SUZVaFlaMTFkWXdjbG9zM1Z3bXRmTlJOamhzamtFRkpMSkhEYjcK",
+      "endpoints": [
+        "https://github.com/FelixLenz-Code/copyscan-linux/releases/latest/download/latest.json"
+      ]
     }
   }
 }
