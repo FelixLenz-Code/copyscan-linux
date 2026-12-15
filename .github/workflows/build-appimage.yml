@@ -10,109 +10,95 @@ permissions:
 
 jobs:
   appimage:
+    # Ältestes unterstütztes Ubuntu -> glibc-kompatibel mit möglichst vielen Systemen
     runs-on: ubuntu-22.04
     steps:
       - name: Repository auschecken
         uses: actions/checkout@v4
 
-      - name: Python einrichten
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: System-Werkzeuge (FUSE, squashfs, desktop-utils)
-        run: sudo apt-get update && sudo apt-get install -y libfuse2 squashfs-tools desktop-file-utils
-
-      - name: Build-Werkzeuge installieren
-        run: python -m pip install --upgrade pip build python-appimage
-
-      - name: Wheel bauen
-        run: python -m build --wheel
-
-      - name: AppImage-Rezept vorbereiten
+      - name: System-Bibliotheken für Tauri
         run: |
-          mkdir -p build_recipe
-          cp packaging/copyscan-linux.desktop packaging/copyscan-linux.png build_recipe/
-          cp dist/*.whl build_recipe/
-          realpath build_recipe/*.whl > build_recipe/requirements.txt
-          echo "--- requirements.txt ---"; cat build_recipe/requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev patchelf libfuse2 squashfs-tools file
 
-      - name: AppDir mit python-appimage bauen
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust-Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test --release
+
+      - name: .deb und AppDir bauen
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: python-appimage build app -p 3.12 build_recipe
-
-      # python-appimage packt mit der neuen statischen Runtime, die das ältere
-      # libappimage/AppImageLauncher nicht registrieren kann. Wir entpacken das
-      # AppDir und packen es mit der klassischen, breit kompatiblen Runtime neu.
-      - name: AppDir aus dem gebauten AppImage entpacken
+          NO_STRIP: 'true'
         run: |
-          APP=$(ls *.AppImage | head -1)
-          echo "Gebaut: $APP"
-          rm -rf AppDir
-          for OFF in $(grep -aboP '\x68\x73\x71\x73' "$APP" | cut -d: -f1); do
-            if unsquashfs -q -d AppDir -o "$OFF" "$APP" >/dev/null 2>&1; then
-              echo "AppDir aus SquashFS-Offset $OFF entpackt"; break
-            fi
-          done
-          test -e AppDir/AppRun && test -e AppDir/copyscan-linux.desktop
-          # AppStream-Metadaten der Basis-Python entfernen
-          rm -rf AppDir/usr/share/metainfo
+          npx --yes @tauri-apps/cli@^2 build --bundles deb
+          # Bereitet das AppDir vor. Der AppImage-Ausgabeschritt von linuxdeploy
+          # darf scheitern (tauri-cli 2.13 kopiert das appimage-Plugin nicht
+          # mit) – das AppImage packen wir unten ohnehin selbst.
+          npx --yes @tauri-apps/cli@^2 bundle --bundles appimage \
+            || echo "Tauri-AppImage-Ausgabe fehlgeschlagen, packe selbst"
 
-          # AppRun korrigieren: python-appimage lässt AppRun auf den nackten
-          # Python-Wrapper zeigen -> beim Start ohne Argumente öffnet sich nur
-          # ein Interpreter, die App startet nicht. Wir lassen AppRun stattdessen
-          # den copyscan-linux-Starter aufrufen.
-          rm -f AppDir/AppRun
-          printf '%s\n' \
-            '#!/bin/bash' \
-            'HERE="$(dirname "$(readlink -f "$0")")"' \
-            'exec "$HERE/usr/bin/copyscan-linux" "$@"' > AppDir/AppRun
-          chmod +x AppDir/AppRun
-          echo "--- AppRun ---"; cat AppDir/AppRun
+      - name: GTK/WebKit-Bibliotheken ins AppDir (linuxdeploy)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: |
+          A=src-tauri/target/release/bundle/appimage
+          APPDIR=$(find "$A" -maxdepth 1 -type d -name '*.AppDir' | head -1)
+          test -n "$APPDIR"
+          if [ -d "$APPDIR/apprun-hooks" ]; then
+            echo "AppDir bereits vollständig"
+          else
+            # Nur Bibliotheken einsammeln; das appimage-Plugin wird nicht gebraucht
+            (cd "$A/tools" \
+              && rm -f linuxdeploy-plugin-appimage*.AppImage \
+              && ./linuxdeploy-*-x86_64.AppImage --appdir "$GITHUB_WORKSPACE/$APPDIR" --plugin gtk)
+          fi
+          test -d "$APPDIR/apprun-hooks"
+          du -sh "$APPDIR"
 
+      # Tauris AppImage nutzt die neue statische Runtime mit zstd, die ältere
+      # libappimage/AppImageLauncher nicht registrieren kann. Wir packen das
+      # AppDir mit der klassischen Runtime und gzip neu.
       - name: Mit klassischer Runtime + gzip neu packen
         run: |
-          # Klassische, weit verbreitete fuse2-Type-2-Runtime (~185 KB), die
-          # auch das ältere libappimage/AppImageLauncher registrieren kann.
+          BUNDLE=src-tauri/target/release/bundle
+          APPDIR=$(find "$BUNDLE/appimage" -maxdepth 1 -type d -name '*.AppDir' | head -1)
+          test -n "$APPDIR" && test -e "$APPDIR/AppRun"
+          echo "AppDir: $APPDIR"
+
           wget -q https://github.com/AppImage/AppImageKit/releases/download/13/obsolete-runtime-x86_64 -O runtime-x86_64
-          test -s runtime-x86_64
-          # Type-2-Magic (AI\x02 an Offset 8) muss in der Runtime stehen
           python3 -c "import sys; d=open('runtime-x86_64','rb').read(11); sys.exit(0 if d[8:11]==bytes([0x41,0x49,0x02]) else 1)" \
             || { echo "Runtime ohne AppImage-Magic"; exit 1; }
 
           mkdir -p out
-          # SquashFS mit dem SYSTEM-mksquashfs bauen (kann gzip; das in
-          # appimagetool eingebettete mksquashfs kann nur zstd, das libappimage
-          # in AppImageLauncher aber nicht lesen).
-          rm -f app.sqfs
-          mksquashfs AppDir app.sqfs -root-owned -noappend -comp gzip -b 128K -no-progress
-          # Klassisches AppImage = Runtime + angehängtes SquashFS
+          mksquashfs "$APPDIR" app.sqfs -root-owned -noappend -comp gzip -b 128K -no-progress
           cat runtime-x86_64 app.sqfs > out/CopyScan-Linux-x86_64.AppImage
           chmod +x out/CopyScan-Linux-x86_64.AppImage
+          cp "$BUNDLE"/deb/*.deb out/
           ls -la out/
-
-          echo "--- Kontrolle: SquashFS-Kompression muss gzip sein ---"
-          OFF=$(for O in $(grep -aboP '\x68\x73\x71\x73' out/CopyScan-Linux-x86_64.AppImage | cut -d: -f1); do \
-                  if unsquashfs -s -o "$O" out/CopyScan-Linux-x86_64.AppImage >/dev/null 2>&1; then echo "$O"; break; fi; done)
-          unsquashfs -s -o "$OFF" out/CopyScan-Linux-x86_64.AppImage | grep -i compression
-          unsquashfs -s -o "$OFF" out/CopyScan-Linux-x86_64.AppImage | grep -iq "compression gzip" \
-            || { echo "FEHLER: nicht gzip komprimiert"; exit 1; }
 
       - name: Als Artefakt hochladen
         uses: actions/upload-artifact@v4
         with:
-          name: CopyScan-Linux-x86_64.AppImage
-          path: out/CopyScan-Linux-x86_64.AppImage
+          name: CopyScan-Linux
+          path: out/*
           if-no-files-found: error
 
-      # --- Release: nur bei einem v*-Tag ein festes, versioniertes Release ---
       - name: Versions-Release (bei v*-Tag)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/CopyScan-Linux-x86_64.AppImage \
+          gh release create "$GITHUB_REF_NAME" out/* \
             --title "$GITHUB_REF_NAME" \
             --notes "Release $GITHUB_REF_NAME" \
-          || gh release upload "$GITHUB_REF_NAME" out/CopyScan-Linux-x86_64.AppImage --clobber
+          || gh release upload "$GITHUB_REF_NAME" out/* --clobber

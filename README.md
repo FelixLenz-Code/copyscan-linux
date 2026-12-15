@@ -1,111 +1,97 @@
 # CopyScan Linux
 
-Eine kleine Kopierer-App für Linux: Sie verbindet einen beliebigen
-SANE-Scanner (Flachbett **oder** mit automatischem Seiteneinzug/ADF) mit einem
-CUPS-Drucker. Dokument einscannen → Vorschau prüfen → drucken **und/oder** als
-PDF speichern.
+Macht aus einem SANE-Scanner und einem CUPS-Drucker einen Kopierer: Mit einem
+Klick wird kopiert, also gescannt und gedruckt. Wer mehr braucht, scannt
+mehrere Seiten, bereitet sie auf und speichert sie als PDF.
 
-## Starten
-
-```bash
-./start_copyscan-linux.sh
-```
-
-oder direkt:
-
-```bash
-python3 copyscan_linux.py
-```
-
-Optional als Menü-Eintrag installieren:
-
-```bash
-cp copyscan-linux.desktop ~/.local/share/applications/
-```
-
-## AppImage (ohne Installation)
-
-Ein GitHub-Actions-Workflow baut das AppImage für jedes **Versions-Tag**. Es
-enthält Python, PyQt5, Pillow und img2pdf – nur `scanimage` (SANE) und `lp`
-(CUPS) müssen auf dem System vorhanden sein.
-
-- **Neue Version veröffentlichen:** einen `v*`-Tag pushen, z. B.
-
-  ```bash
-  git tag v1.0.0 && git push origin v1.0.0
-  ```
-
-  Der Workflow baut das AppImage und legt automatisch ein festes
-  **[Versions-Release](../../releases)** mit diesem Tag an. Zum Testen ohne Tag
-  lässt sich der Workflow auch manuell starten (*Run workflow*); das AppImage
-  liegt dann als Artefakt beim jeweiligen
-  [Actions-Lauf](../../actions/workflows/build-appimage.yml).
-
-  Das AppImage wird bewusst mit der klassischen AppImage-Runtime gepackt, damit
-  auch AppImageLauncher/libappimage es problemlos registrieren kann.
-
-- **Ausführen:**
-
-  ```bash
-  chmod +x CopyScan-Linux-x86_64.AppImage
-  ./CopyScan-Linux-x86_64.AppImage
-  ```
-
-> Hinweis: Auf sehr schlanken Systemen können für Qt noch X11-Bibliotheken
-> fehlen (z. B. `libxcb-xinerama0`, `libxcb-cursor0`). Auf üblichen
-> Desktop-Installationen sind sie vorhanden.
+Ab Version 2 ist CopyScan in Rust geschrieben ([Tauri](https://tauri.app)).
+Die frühere Python/Qt-Version liegt in der Git-Historie (bis `v1.8.0`).
 
 ## Bedienung
 
-1. **Gerät** wählen (das erste gefundene ist vorausgewählt; ein anderer
-   Standard lässt sich im Reiter *Einstellungen* festlegen).
-2. **Quelle** wählen: *Flachbett* oder – falls der Scanner es anbietet –
-   *Automatischer Einzug (ADF)* bzw. *Duplex-Einzug*. Die verfügbaren Quellen
-   werden je Gerät automatisch erkannt.
-3. **Auflösung**, **Modus** (Farbe/Graustufen/SW) und **Format** (A4, A5,
-   Letter, ganze Fläche) einstellen.
-4. Dokument auflegen und **„Seite scannen“** klicken – die Seite erscheint
-   sofort groß in der Vorschau und als Miniatur unten.
-   - **Mit ADF** zieht ein Klick automatisch **alle eingelegten Blätter**
-     nacheinander ein; ein Duplex-Einzug liefert Vorder- und Rückseite.
-5. Für weitere Seiten das nächste Blatt auflegen und erneut scannen; alle
-   Seiten sammeln sich in der Leiste. Miniaturen lassen sich per Ziehen
-   umsortieren, einzeln oder komplett löschen.
-6. **Seite bearbeiten** (Werkzeugleiste über der Vorschau, wirkt jeweils auf
-   die ausgewählte Seite):
-   - **Drehen** links/rechts (↺ ↻),
-   - **Zuschnitt**: Rechteck in der Vorschau aufziehen und *Übernehmen*,
-   - **Farbfilter**: Farbe / Graustufen / Schwarz-Weiß,
-   - **✨ Enhance**: verbessert den Scan automatisch in mehreren Schritten –
-     **geraderücken** (Schräglage per Textzeilen-Analyse erkennen und
-     ausgleichen), **Weißabgleich** (Farbstich entfernen),
-     **Hintergrund-/Beleuchtungsausgleich** (ungleichmäßige Ausleuchtung
-     glätten, Papier weiß ziehen), **Kontrast** anheben und **nachschärfen**;
-     lässt sich pro Seite an-/ausschalten,
-   - **Kontrast** und **Helligkeit** über die Regler (Doppelklick = zurück),
-   - **Zurücksetzen** verwirft alle Änderungen der Seite.
+**Startseite**
 
-   Die Bearbeitung ist nicht-destruktiv – der Rohscan bleibt erhalten, das
-   Ergebnis landet in Vorschau, Druck und PDF.
-7. **Vorschau ansehen**: mit dem **Mausrad zoomen**, bei Vergrößerung durch
-   **Ziehen verschieben**; *Anpassen* setzt die Ansicht wieder aufs Fenster,
-   *1:1* zeigt die Originalgröße (100 %). Die Vorschau nutzt die volle
-   Scan-Auflösung – beim Hineinzoomen bzw. bei *1:1* sieht man daher direkt,
-   wie scharf eine höhere **Auflösung** wirklich ist (die gescannte Pixelzahl
-   steht nach dem Scan in der Statuszeile).
-8. Rechts unten: **Drucken** (Drucker, **Druckqualität** – Entwurf/Normal/Hoch
-   – und Exemplare wählbar) oder **Als PDF speichern**.
+- **Kopieren** (Enter): Scannt die aufgelegte Seite und druckt sie sofort.
+  Die Zahl der Exemplare wird direkt auf der Kachel eingestellt (↑/↓). Bei
+  Scannern mit Einzug werden alle eingelegten Blätter kopiert.
+- **Scannen** (S): Erfasst Seiten und öffnet sie zum Prüfen und Bearbeiten.
+- Unter den Kacheln: Vorlage (Glas/Einzug, nur wenn das Gerät beides kann),
+  Format, Farbe, Auflösung und Druckqualität. Die Auswahl bleibt gespeichert.
+  Angeboten wird nur, was der Scanner tatsächlich kann.
+- Oben rechts stehen Scanner und Drucker. Ein Klick darauf wechselt das Gerät.
 
-## Voraussetzungen
+**Dokument**
 
-Unter Ubuntu/Debian normalerweise schon vorhanden – falls nicht:
+- Links die Seiten: Klicken wählt eine Seite aus, Ziehen sortiert um.
+- In der Mitte die Seite in voller Scan-Auflösung. Mausrad zoomt, Ziehen
+  verschiebt, `0` passt ein, `1` zeigt die Originalgröße.
+- Rechts die Bearbeitung der gewählten Seite:
+  - **Drehen** (R, Umschalt+R) und **Zuschneiden** (C),
+  - **Gerade ausrichten**: erkennt schräg aufgelegte Seiten an den
+    Textzeilen und dreht sie gerade,
+  - **Dokument aufbereiten** (Standard bei Farbe/Graustufen): gleicht die
+    Ausleuchtung aus, entfernt den Farbstich, zieht das Papier auf Weiß und
+    die Schrift auf Schwarz,
+  - **Farbe / Graustufen / Schwarzweiß**, **Helligkeit**, **Kontrast**
+    (Doppelklick auf einen Regler setzt ihn zurück).
+
+  Alle Bearbeitungen sind nicht-destruktiv und lassen sich mit Strg+Z
+  rückgängig machen.
+- Oben: **Weitere Seite** (N), **Drucken** (Strg+P) und **PDF speichern**
+  (Strg+S).
+
+Das PDF ist verlustfrei. Haben alle Seiten dasselbe Format, wird die
+PDF-Seite exakt A4, A5 oder Letter, quer gedrehte Seiten werden quer
+ausgegeben. Graustufen- und Schwarzweiß-Seiten werden platzsparend als 8-
+bzw. 1-Bit-Bild gespeichert.
+
+## Installieren
+
+Unter [Releases](../../releases) gibt es zu jeder Version ein **AppImage**
+und ein **.deb**.
 
 ```bash
-sudo apt install sane-utils cups-client python3-pyqt5 python3-pil python3-img2pdf
+chmod +x CopyScan-Linux-x86_64.AppImage
+./CopyScan-Linux-x86_64.AppImage
 ```
 
-Der Scanner wird über SANE angesprochen (beliebiges Backend). Test:
+Auf dem System müssen nur `scanimage` (SANE) und `lp` (CUPS) vorhanden sein:
 
 ```bash
-scanimage -L          # listet die verfügbaren Scanner auf
+sudo apt install sane-utils cups-client
+scanimage -L      # listet die Scanner auf
 ```
+
+## Entwickeln
+
+Voraussetzungen: Rust (stable) und die WebKitGTK-Entwicklungspakete.
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+cd src-tauri
+cargo run              # startet die App (Oberfläche aus ../ui)
+cargo test             # Bildverarbeitung, PDF, SANE-Parser
+```
+
+Aufbau:
+
+| Pfad | Inhalt |
+| --- | --- |
+| `ui/` | Oberfläche (HTML/CSS/JS, ohne Build-Schritt) |
+| `src-tauri/src/imaging.rs` | Bildverarbeitung: Geraderücken, Aufbereiten, Filter |
+| `src-tauri/src/page.rs` | Seite mit nicht-destruktiver Bearbeitung und Caches |
+| `src-tauri/src/sane.rs` | Scanner über `scanimage` |
+| `src-tauri/src/printing.rs` | Drucken über `lp` |
+| `src-tauri/src/pdf.rs` | verlustfreier PDF-Export |
+| `src-tauri/src/lib.rs` | Tauri-Befehle und Bild-Protokoll `cs://` |
+
+**Neue Version veröffentlichen:** Version in `src-tauri/Cargo.toml` und
+`src-tauri/tauri.conf.json` anheben, dann einen `v*`-Tag pushen:
+
+```bash
+git tag v2.0.0 && git push origin v2.0.0
+```
+
+Der Workflow baut das AppImage und das .deb und legt ein Release an. Das
+AppImage wird mit der klassischen Runtime gepackt, damit auch
+AppImageLauncher es registrieren kann.

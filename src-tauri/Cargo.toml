@@ -1,0 +1,46 @@
+[package]
+name = "copyscan-linux"
+version = "2.0.0"
+description = "Kopieren, Scannen und PDF für Linux (SANE + CUPS)"
+authors = ["Felix Lenz"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "copyscan_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rayon = "1"
+flate2 = "1"
+regex = "1"
+anyhow = "1"
+log = "0.4"
+
+[features]
+# Von der Tauri-CLI beim Release-Build gesetzt; bettet ui/ ins Binary ein.
+custom-protocol = ["tauri/custom-protocol"]
+
+# Debug-Builds ohne Debug-Symbole: hält target/ klein (Platte!), Bildverarbeitung
+# trotzdem flott, damit die Vorschau im Dev-Build nicht ruckelt.
+[profile.dev]
+debug = 0
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+[profile.dev.package.copyscan-linux]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

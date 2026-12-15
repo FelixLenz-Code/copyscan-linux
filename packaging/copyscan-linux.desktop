@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=CopyScanLinux
-Comment=Scannen, Drucken und als PDF speichern
-Exec=copyscan-linux
-Icon=copyscan-linux
-Terminal=false
-Categories=Utility;

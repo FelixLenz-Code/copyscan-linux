@@ -1,19 +1,11 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
 
 # Build-Artefakte
-build/
-dist/
-build_recipe/
 *.AppImage
-
-# Zur Laufzeit erzeugte Pfeil-Symbole
-assets/
+*.deb
+out/
 
 # Temporäre Scan-/Druckdateien
 *.pdf
-copyscan_linux_*/

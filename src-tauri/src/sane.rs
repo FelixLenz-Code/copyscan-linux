@@ -1,0 +1,415 @@
+//! Scanner über SANEs `scanimage`.
+//!
+//! Bewusst die CLI statt libsane: Sie ist auf jedem System mit sane-utils
+//! vorhanden, braucht keine Header zum Bauen und isoliert Abstürze einzelner
+//! Backends vom App-Prozess.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Source {
+    /// SANE-Name, so wie er an `--source` geht
+    pub id: String,
+    pub label: String,
+    pub adf: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Capabilities {
+    pub sources: Vec<Source>,
+    pub resolutions: Vec<u32>,
+    /// verfügbare Modi in SANE-Schreibweise (Color/Gray/Lineart)
+    pub modes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanRequest {
+    pub device: String,
+    pub source: Option<String>,
+    pub resolution: u32,
+    pub mode: String,
+    pub width_mm: f32,
+    pub height_mm: f32,
+}
+
+/// Läuft mit Zeitlimit; `scanimage` kann bei hängenden Netzwerk-Backends
+/// sonst beliebig lange blockieren.
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<String> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let start = std::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let buf = reader.join().unwrap_or_default();
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Geräte, die keine Dokumentenscanner sind (Webcams über v4l), ausblenden.
+fn is_document_scanner(id: &str) -> bool {
+    !id.starts_with("v4l:")
+}
+
+pub fn list_devices() -> Vec<Device> {
+    let out = run_with_timeout(Command::new("scanimage").arg("-L"), Duration::from_secs(60))
+        .unwrap_or_default();
+    let re = Regex::new(r"device `([^']+)' is an? (.+)").unwrap();
+    let mut devices: Vec<Device> = re
+        .captures_iter(&out)
+        .map(|c| Device { id: c[1].to_string(), name: tidy_name(c[2].trim()) })
+        .filter(|d| is_document_scanner(&d.id))
+        .collect();
+    // eSCL und airscan melden dasselbe Netzwerkgerät oft doppelt: das native
+    // escl-Backend bevorzugen und den airscan-Doppelgänger weglassen.
+    let has_escl = devices.iter().any(|d| d.id.starts_with("escl:"));
+    if has_escl {
+        devices.retain(|d| !d.id.starts_with("airscan:"));
+    }
+    // Lokale (USB-)Scanner zuerst: Sie sind meist der gemeinte Kopierer und
+    // antworten schneller als Netzwerkgeräte.
+    devices.sort_by_key(|d| is_network(&d.id));
+    devices
+}
+
+fn is_network(id: &str) -> bool {
+    id.starts_with("escl:") || id.starts_with("airscan:") || id.starts_with("net:") || id.contains(":net")
+}
+
+/// "CANON Canoscan 8800F multi-function peripheral" -> "Canon CanoScan 8800F"
+fn tidy_name(raw: &str) -> String {
+    let mut s = raw.to_string();
+    for suffix in [" multi-function peripheral", " flatbed scanner", " virtual device", " scanner"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.to_string();
+        }
+    }
+    let s = s.replace("CANON Canoscan", "Canon CanoScan");
+    // doppelte Modellnamen ("Brother MFC-J5910DW MFC-J5910DW") zusammenfassen
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::new();
+    for w in words {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out.join(" ")
+}
+
+pub fn source_is_adf(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("adf") || n.contains("feeder") || n.contains("duplex")
+}
+
+fn source_label(name: &str) -> String {
+    let n = name.to_lowercase();
+    if n.contains("duplex") {
+        "Einzug, beidseitig".into()
+    } else if source_is_adf(name) {
+        "Einzug".into()
+    } else if n.contains("flatbed") || n.contains("platen") {
+        "Glas".into()
+    } else if n.contains("transparency") || n.contains("negative") || n.contains("film") {
+        "Film".into()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Liest Quellen, Auflösungen und Modi aus `scanimage -A`.
+pub fn probe(device: &str) -> Capabilities {
+    let out = run_with_timeout(
+        Command::new("scanimage").args(["-A", "-d", device]),
+        Duration::from_secs(40),
+    )
+    .unwrap_or_default();
+    parse_capabilities(&out)
+}
+
+fn option_values(out: &str, opt: &str) -> Option<String> {
+    let re = Regex::new(&format!(r"(?m)^\s*--{opt}\s+([^\[\n]+)")).unwrap();
+    re.captures(out).map(|c| c[1].trim().to_string())
+}
+
+fn parse_capabilities(out: &str) -> Capabilities {
+    let sources = option_values(out, "source")
+        .map(|v| {
+            v.split('|')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Source { id: s.into(), label: source_label(s), adf: source_is_adf(s) })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    const WANTED: [u32; 4] = [150, 300, 600, 1200];
+    let resolutions = option_values(out, "resolution")
+        .map(|v| {
+            let v = v.trim_end_matches("dpi");
+            if let Some((lo, hi)) = v.split_once("..") {
+                // Bereich, z. B. "50..1200"
+                let lo: u32 = lo.trim().parse().unwrap_or(0);
+                let hi: u32 = hi.split(|c: char| !c.is_ascii_digit()).next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                WANTED.iter().copied().filter(|r| *r >= lo && *r <= hi).collect::<Vec<_>>()
+            } else {
+                let list: Vec<u32> = v.split('|').filter_map(|x| x.trim().parse().ok()).collect();
+                WANTED.iter().copied().filter(|r| list.contains(r)).collect()
+            }
+        })
+        .filter(|v: &Vec<u32>| !v.is_empty())
+        .unwrap_or_else(|| WANTED.to_vec());
+
+    let modes = option_values(out, "mode")
+        .map(|v| {
+            let avail: Vec<String> = v.split('|').map(|s| s.trim().to_string()).collect();
+            ["Color", "Gray", "Lineart"]
+                .iter()
+                .filter(|m| avail.iter().any(|a| a.eq_ignore_ascii_case(m)))
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| vec!["Color".into(), "Gray".into(), "Lineart".into()]);
+
+    Capabilities { sources, resolutions, modes }
+}
+
+/// Laufender Scan, damit er abgebrochen werden kann.
+#[derive(Default, Clone)]
+pub struct ScanHandle(Arc<Mutex<Option<Child>>>);
+
+impl ScanHandle {
+    pub fn cancel(&self) -> bool {
+        if let Some(child) = self.0.lock().unwrap().as_mut() {
+            let _ = child.kill();
+            return true;
+        }
+        false
+    }
+}
+
+pub enum ScanEvent {
+    Progress(f32),
+    /// ADF: Seite n wird gerade eingezogen
+    Feeding(u32),
+    PageDone(PathBuf),
+}
+
+fn base_args(req: &ScanRequest) -> Vec<String> {
+    let mut args = vec![
+        "-d".into(),
+        req.device.clone(),
+        "--resolution".into(),
+        req.resolution.to_string(),
+        "--mode".into(),
+        req.mode.clone(),
+        "--format=png".into(),
+        "-x".into(),
+        format!("{}", req.width_mm),
+        "-y".into(),
+        format!("{}", req.height_mm),
+        "--progress".into(),
+    ];
+    if let Some(src) = &req.source {
+        args.push("--source".into());
+        args.push(src.clone());
+    }
+    args
+}
+
+/// Scannt eine Seite (Glas) oder alle Blätter im Einzug. Ruft `on_event` für
+/// Fortschritt und jede fertige Seite. Gibt die Seitenzahl zurück.
+pub fn scan(
+    req: &ScanRequest,
+    prefix: &Path,
+    handle: &ScanHandle,
+    mut on_event: impl FnMut(ScanEvent),
+) -> Result<usize> {
+    let adf = req.source.as_deref().map(source_is_adf).unwrap_or(false);
+    let prefix_str = prefix.to_string_lossy().to_string();
+    let mut cmd = Command::new("scanimage");
+    cmd.args(base_args(req));
+    let single_path = PathBuf::from(format!("{prefix_str}001.png"));
+    if adf {
+        cmd.arg(format!("--batch={prefix_str}%03d.png"));
+        cmd.stdout(Stdio::null());
+    } else {
+        cmd.stdout(Stdio::from(std::fs::File::create(&single_path)?));
+    }
+    cmd.stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| anyhow!("scanimage nicht startbar: {e}"))?;
+    let mut stderr = child.stderr.take().unwrap();
+    *handle.0.lock().unwrap() = Some(child);
+
+    // stderr enthält "Progress: 12.3%" (mit \r getrennt) und im Batch-Modus
+    // "Scanning page 2" / "Scanned page 2. (scanner status = 5)".
+    let re_prog = Regex::new(r"Progress:\s*([\d.]+)%").unwrap();
+    let re_feed = Regex::new(r"Scanning page (\d+)").unwrap();
+    let re_done = Regex::new(r"Scanned page (\d+)").unwrap();
+    let mut log = String::new();
+    let mut pending = String::new();
+    let mut emitted: Vec<PathBuf> = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let n = stderr.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+        while let Some(pos) = pending.find(['\r', '\n']) {
+            let line: String = pending.drain(..=pos).collect();
+            let line = line.trim();
+            if let Some(c) = re_prog.captures(line) {
+                if let Ok(p) = c[1].parse::<f32>() {
+                    on_event(ScanEvent::Progress(p));
+                }
+            } else if let Some(c) = re_feed.captures(line) {
+                on_event(ScanEvent::Feeding(c[1].parse().unwrap_or(1)));
+            } else if let Some(c) = re_done.captures(line) {
+                let n: u32 = c[1].parse().unwrap_or(1);
+                let p = PathBuf::from(format!("{prefix_str}{n:03}.png"));
+                if p.exists() && !emitted.contains(&p) {
+                    emitted.push(p.clone());
+                    on_event(ScanEvent::PageDone(p));
+                }
+            } else if !line.is_empty() {
+                log.push_str(line);
+                log.push('\n');
+            }
+        }
+    }
+    let status = {
+        let mut guard = handle.0.lock().unwrap();
+        let status = guard.as_mut().map(|c| c.wait()).transpose()?;
+        *guard = None;
+        status
+    };
+    let ok = status.map(|s| s.success()).unwrap_or(false);
+    let killed = status.map(|s| s.code().is_none()).unwrap_or(false);
+
+    if adf {
+        // Verlässlicher als der Rückgabecode (SANE meldet den leeren Einzug
+        // als Fehler): entscheidend ist, ob Seiten entstanden sind.
+        let mut n = 1;
+        loop {
+            let p = PathBuf::from(format!("{prefix_str}{n:03}.png"));
+            if !p.exists() {
+                break;
+            }
+            if !emitted.contains(&p) && std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
+                emitted.push(p.clone());
+                on_event(ScanEvent::PageDone(p));
+            }
+            n += 1;
+        }
+        if emitted.is_empty() {
+            if killed {
+                bail!("Abgebrochen.");
+            }
+            bail!("{}", friendly_error(&log).unwrap_or_else(|| "Kein Blatt eingezogen. Liegt Papier im Einzug?".into()));
+        }
+        return Ok(emitted.len());
+    }
+
+    let size = std::fs::metadata(&single_path).map(|m| m.len()).unwrap_or(0);
+    if killed {
+        let _ = std::fs::remove_file(&single_path);
+        bail!("Abgebrochen.");
+    }
+    if !ok || size == 0 {
+        let _ = std::fs::remove_file(&single_path);
+        bail!("{}", friendly_error(&log).unwrap_or_else(|| "Der Scanner hat kein Bild geliefert.".into()));
+    }
+    on_event(ScanEvent::Progress(100.0));
+    on_event(ScanEvent::PageDone(single_path.clone()));
+    Ok(1)
+}
+
+/// Übersetzt typische SANE-Meldungen in verständliche Sätze.
+fn friendly_error(log: &str) -> Option<String> {
+    let l = log.to_lowercase();
+    let msg = if l.contains("device busy") {
+        "Der Scanner ist gerade belegt. Läuft noch ein anderer Scan?"
+    } else if l.contains("invalid argument") && l.contains("open of device") {
+        "Der Scanner lässt sich nicht öffnen. Ist er eingeschaltet und verbunden?"
+    } else if l.contains("document feeder") && (l.contains("out of documents") || l.contains("no more")) {
+        "Der Einzug ist leer."
+    } else if l.contains("jammed") {
+        "Papierstau im Einzug."
+    } else if l.contains("cover open") {
+        "Der Scannerdeckel ist offen."
+    } else {
+        let last = log.lines().rev().find(|x| !x.trim().is_empty())?;
+        return Some(last.trim().trim_start_matches("scanimage: ").to_string());
+    };
+    Some(msg.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PIXMA: &str = "All options specific to device `pixma:04A91901':
+    --resolution auto||75|150|300|600|1200|2400|4800dpi [75]
+    --mode auto|Color|Gray|48 bits color|16 bits gray|Lineart [Color]
+    --source Flatbed|Transparency Unit [Flatbed]
+";
+
+    #[test]
+    fn faehigkeiten_8800f() {
+        let c = parse_capabilities(PIXMA);
+        assert_eq!(c.resolutions, vec![150, 300, 600, 1200]);
+        assert_eq!(c.modes, vec!["Color", "Gray", "Lineart"]);
+        assert_eq!(c.sources.len(), 2);
+        assert_eq!(c.sources[0].label, "Glas");
+        assert!(!c.sources[0].adf);
+    }
+
+    #[test]
+    fn bereich_und_adf() {
+        let c = parse_capabilities("    --resolution 50..600dpi [300]\n    --source Flatbed|ADF Duplex [Flatbed]\n");
+        assert_eq!(c.resolutions, vec![150, 300, 600]);
+        assert!(c.sources[1].adf);
+        assert_eq!(c.sources[1].label, "Einzug, beidseitig");
+    }
+
+    #[test]
+    fn netzwerkgeraete_erkennen() {
+        assert!(is_network("brother4:net1;dev0"));
+        assert!(is_network("escl:https://192.168.1.19:443"));
+        assert!(!is_network("pixma:04A91901"));
+    }
+
+    #[test]
+    fn namen_aufraeumen() {
+        assert_eq!(tidy_name("CANON Canoscan 8800F multi-function peripheral"), "Canon CanoScan 8800F");
+        assert_eq!(tidy_name("Brother MFC-J5910DW MFC-J5910DW"), "Brother MFC-J5910DW");
+    }
+}
