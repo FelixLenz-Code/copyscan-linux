@@ -48,6 +48,17 @@
               </button>
               <kbd class="tile-key">S</kbd>
             </div>
+
+            <div class="tile tile-scan" id="tile-card">
+              <button class="tile-hit" id="btn-card">
+                <span class="tile-icon" data-icon="card"></span>
+                <span class="tile-text">
+                  <span class="tile-title">Ausweis kopieren</span>
+                  <span class="tile-sub">Vorder- und Rückseite auf ein Blatt</span>
+                </span>
+              </button>
+              <kbd class="tile-key">A</kbd>
+            </div>
           </div>
 
           <!-- Fortschritt der Schnellkopie ersetzt die Kacheln -->
@@ -92,6 +103,11 @@
               <span class="device-chev" data-icon="chevron-down"></span>
             </button>
             <div class="row"><span class="row-label">Qualität</span><div class="seg" id="opt-quality"></div></div>
+            <div class="row" title="100 %: Originalgröße. Blatt füllen: z. B. A5 auf A4 vergrößern.">
+              <span class="row-label">Größe</span><div class="seg" id="opt-scale"></div>
+            </div>
+            <div class="row"><span class="row-label">Pro Blatt</span><div class="seg" id="opt-nup"></div></div>
+            <div class="row" id="opt-duplex-wrap" hidden><span class="row-label">Beidseitig</span><div class="seg" id="opt-duplex"></div></div>
           </section>
         </aside>
       </div>
@@ -112,7 +128,7 @@
         <button class="btn" id="btn-print" data-popover="print-pop" title="Drucken (Strg+P)">
           <span data-icon="printer"></span>Drucken
         </button>
-        <button class="btn btn-primary" id="btn-pdf" title="Als PDF speichern (Strg+S)">
+        <button class="btn btn-primary" id="btn-pdf" data-popover="pdf-pop" title="Als PDF speichern (Strg+S)">
           <span data-icon="pdf"></span>PDF speichern
         </button>
       </div>
@@ -197,6 +213,7 @@
           <section class="group">
             <h3>Zuschneiden</h3>
             <p class="hint">Rahmen an den Kanten ziehen oder einen neuen Bereich aufziehen.</p>
+            <button class="btn wide" id="crop-detect" title="Blattkanten der Vorlage suchen">Vorlage erkennen</button>
             <button class="btn btn-primary wide" id="crop-apply">Übernehmen <kbd>Enter</kbd></button>
             <button class="btn wide" id="crop-cancel">Abbrechen <kbd>Esc</kbd></button>
             <button class="ghost-btn" id="crop-all">Ganze Seite</button>
@@ -230,7 +247,23 @@
     <div class="field"><span>Seiten</span>
       <div class="seg" id="pr-range"><button data-v="all">Alle</button><button data-v="one">Nur diese</button></div>
     </div>
+    <div class="field"><span>Größe</span><div class="seg" id="pr-scale"></div></div>
+    <div class="field"><span>Pro Blatt</span><div class="seg" id="pr-nup"></div></div>
+    <div class="field" id="pr-duplex-wrap" hidden><span>Beidseitig</span><div class="seg" id="pr-duplex"></div></div>
     <button class="btn btn-primary wide" id="pr-go">Drucken</button>
+  </div>
+  <div class="popover popover-form" id="pdf-pop" hidden>
+    <div class="pop-title">Als PDF speichern</div>
+    <label class="switch" id="pdf-ocr-wrap">
+      <input type="checkbox" id="pdf-ocr">
+      <span class="switch-text"><b>Text durchsuchbar machen</b><small id="pdf-ocr-hint">Texterkennung, offline</small></span>
+      <span class="switch-ui"></span>
+    </label>
+    <div class="field"><span>Dateigröße</span>
+      <div class="seg" id="pdf-size"><button data-v="full">Volle Qualität</button><button data-v="compact">Kompakt</button></div>
+      <small class="field-hint" id="pdf-size-hint"></small>
+    </div>
+    <button class="btn btn-primary wide" id="pdf-go">Speichern … <kbd>Enter</kbd></button>
   </div>
 
   <!-- ================================================ Dialoge ===== -->
@@ -243,6 +276,22 @@
         <div class="seg" id="set-theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Hell</button><button type="button" data-v="dark">Dunkel</button></div>
       </div>
       <p class="hint">Standardgeräte bleiben gespeichert, auch wenn sie gerade nicht verbunden sind.</p>
+      <div class="field"><span>Automatisch</span>
+        <label class="switch" id="set-orient-wrap">
+          <input type="checkbox" id="set-orient">
+          <span class="switch-text"><b>Seiten richtig herum drehen</b><small>Erkennt die Leserichtung am Text</small></span>
+          <span class="switch-ui"></span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="set-blank">
+          <span class="switch-text"><b>Leere Seiten überspringen</b><small>Beim Scannen aus dem Einzug</small></span>
+          <span class="switch-ui"></span>
+        </label>
+      </div>
+      <div class="field" id="set-buttons-wrap"><span>Tasten am Scanner</span>
+        <div class="button-map" id="set-buttons"></div>
+        <small class="field-hint">Eine neue Taste am Scanner drücken: CopyScan fragt, was sie tun soll.</small>
+      </div>
       <div class="field"><span>Updates</span>
         <label class="switch">
           <input type="checkbox" id="set-update-check">
@@ -252,6 +301,18 @@
         <button type="button" class="btn" id="set-check-now">Jetzt nach Updates suchen</button>
       </div>
       <div class="dlg-buttons"><button class="btn btn-primary" value="ok">Fertig</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="button-dlg">
+    <form method="dialog" class="dlg">
+      <h2 id="button-dlg-title">Neue Taste am Scanner</h2>
+      <p>Was soll passieren, wenn diese Taste gedrückt wird? Das lässt sich später in den Einstellungen ändern.</p>
+      <label class="field"><span>Aktion</span><select id="button-dlg-action"></select></label>
+      <div class="dlg-buttons">
+        <button class="btn" value="cancel">Abbrechen</button>
+        <button class="btn btn-primary" value="ok">Zuordnen und ausführen</button>
+      </div>
     </form>
   </dialog>
 

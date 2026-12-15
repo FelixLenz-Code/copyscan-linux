@@ -34,6 +34,8 @@ pub struct Capabilities {
     pub resolutions: Vec<u32>,
     /// verfügbare Modi in SANE-Schreibweise (Color/Gray/Lineart)
     pub modes: Vec<String>,
+    /// Gerät meldet seine Tasten (z. B. pixma: button-1/button-2/target)
+    pub buttons: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -270,7 +272,49 @@ fn parse_capabilities(out: &str) -> Capabilities {
         .filter(|v: &Vec<String>| !v.is_empty())
         .unwrap_or_else(|| vec!["Color".into(), "Gray".into(), "Lineart".into()]);
 
-    Capabilities { sources, resolutions, modes }
+    let buttons = out.contains("--button-1") || out.contains("--target");
+    Capabilities { sources, resolutions, modes, buttons }
+}
+
+/// Wert einer Option aus `scanimage -A`: die erste eckige Klammer, die kein
+/// Vermerk wie [read-only] ist.
+fn current_value(out: &str, opt: &str) -> Option<String> {
+    let line = out.lines().find(|l| {
+        let t = l.trim_start();
+        t.starts_with(&format!("--{opt}[")) || t.starts_with(&format!("--{opt} "))
+    })?;
+    let re = Regex::new(r"\[([^\]]*)\]").unwrap();
+    let found = re
+        .captures_iter(line)
+        .map(|c| c[1].trim().to_string())
+        .find(|v| !matches!(v.as_str(), "read-only" | "inactive" | "hardware" | "advanced" | "=(yes|no)"));
+    found
+}
+
+/// Fragt die Tasten des Scanners ab. Liefert eine Kennung der gedrückten
+/// Taste ("t3" für target 3, sonst "b1"/"b2") oder `None`.
+///
+/// pixma merkt sich einen Tastendruck, bis er gelesen wird; `scanimage -A`
+/// liest dabei alle Optionen und damit auch die Tasten.
+pub fn poll_buttons(device: &str) -> Option<String> {
+    let out = run_with_timeout(Command::new("scanimage").args(["-A", "-d", device]), Duration::from_secs(15)).ok()?;
+    parse_buttons(&out)
+}
+
+fn parse_buttons(out: &str) -> Option<String> {
+    let pressed = |v: Option<String>| {
+        v.map(|v| !matches!(v.to_lowercase().as_str(), "" | "0" | "no" | "false")).unwrap_or(false)
+    };
+    let b1 = pressed(current_value(out, "button-1"));
+    let b2 = pressed(current_value(out, "button-2"));
+    if !b1 && !b2 {
+        return None;
+    }
+    let target = current_value(out, "target").and_then(|v| v.parse::<u32>().ok()).filter(|t| *t > 0);
+    Some(match target {
+        Some(t) => format!("t{t}"),
+        None => if b1 { "b1".into() } else { "b2".into() },
+    })
 }
 
 /// Laufender Scan, damit er abgebrochen werden kann.
@@ -470,6 +514,17 @@ mod tests {
         assert_eq!(c.resolutions, vec![150, 300, 600]);
         assert!(c.sources[1].adf);
         assert_eq!(c.sources[1].label, "Einzug, beidseitig");
+    }
+
+    #[test]
+    fn tasten_lesen() {
+        let idle = "    --button-update [inactive]\n    --button-1 0..255 [0] [read-only]\n    --button-2 0..255 [0] [read-only]\n    --target 0..255 [0] [read-only]\n";
+        assert_eq!(parse_buttons(idle), None);
+        let copy = "    --button-1 0..255 [1] [read-only]\n    --button-2 0..255 [0] [read-only]\n    --target 0..255 [3] [read-only]\n";
+        assert_eq!(parse_buttons(copy).as_deref(), Some("t3"));
+        let yesno = "    --button-2[=(yes|no)] [yes] [read-only]\n";
+        assert_eq!(parse_buttons(yesno).as_deref(), Some("b2"));
+        assert!(parse_capabilities(copy).buttons);
     }
 
     #[test]

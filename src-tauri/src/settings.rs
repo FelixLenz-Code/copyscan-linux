@@ -1,5 +1,6 @@
 //! Dauerhafte Einstellungen als JSON im Konfigurationsordner.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,22 @@ pub struct Settings {
     pub last_dir: Option<String>,
     /// beim Start still nach einer neuen Version auf GitHub sehen
     pub update_check: bool,
+    /// PDFs durchsuchbar machen (Texterkennung)
+    pub ocr: bool,
+    /// PDFs als kompakte JPEG-Variante speichern
+    pub pdf_compact: bool,
+    /// Seiten nach der Textrichtung drehen
+    pub auto_orient: bool,
+    /// leere Seiten beim Einzug überspringen
+    pub skip_blank: bool,
+    /// Tasten am Scanner: Tastenkennung -> Aktion
+    pub buttons: BTreeMap<String, String>,
+    /// Drucken: "actual" (100 %) | "fill" (Blatt füllen)
+    pub print_scale: String,
+    /// Seiten pro Blatt
+    pub nup: u32,
+    /// beidseitig drucken
+    pub duplex: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +59,14 @@ impl Default for Settings {
             theme: "system".into(),
             last_dir: None,
             update_check: true,
+            ocr: true,
+            pdf_compact: false,
+            auto_orient: true,
+            skip_blank: true,
+            buttons: BTreeMap::new(),
+            print_scale: "actual".into(),
+            nup: 1,
+            duplex: false,
         }
     }
 }
@@ -73,21 +98,28 @@ impl Store {
 }
 
 /// Papierformate: (Schlüssel, Breite mm, Höhe mm, CUPS-Medium)
-pub const FORMATS: [(&str, f32, f32, &str); 4] = [
+pub const FORMATS: [(&str, f32, f32, &str); 6] = [
     ("a4", 210.0, 297.0, "A4"),
     ("a5", 148.0, 210.0, "A5"),
     ("letter", 216.0, 279.0, "Letter"),
     // ganze Glasfläche; Scanner mit kleinerem Maximum beschneiden selbst
     ("full", 216.0, 297.0, "A4"),
+    // ganze Glasfläche, danach auf die erkannte Vorlage zugeschnitten
+    ("auto", 216.0, 297.0, "A4"),
+    // Ausweiskopie: Bereich in der Glasecke
+    ("card", 120.0, 90.0, "A4"),
 ];
 
 pub fn format_dims(key: &str) -> (f32, f32) {
     FORMATS.iter().find(|f| f.0 == key).map(|f| (f.1, f.2)).unwrap_or((210.0, 297.0))
 }
 
-/// Papiergröße fürs PDF: "full" ist kein echtes Papierformat -> A4.
+/// Papiergröße fürs PDF: "full"/"auto"/"card" sind keine Papierformate -> A4.
 pub fn paper_for(key: &str) -> (f32, f32) {
-    if key == "full" { (210.0, 297.0) } else { format_dims(key) }
+    match key {
+        "a5" | "letter" => format_dims(key),
+        _ => (210.0, 297.0),
+    }
 }
 
 pub fn cups_media(key: &str) -> &'static str {

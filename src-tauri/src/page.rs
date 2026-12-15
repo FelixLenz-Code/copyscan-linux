@@ -6,13 +6,14 @@
 //! damit Regler (Helligkeit/Kontrast) flüssig bleiben.
 
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use image::{codecs::jpeg::JpegEncoder, RgbImage};
+use image::{codecs::jpeg::JpegEncoder, GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use crate::imaging::{self, ColorMode};
+use crate::{analyze, ocr};
 
 /// Kantenlänge des schnellen Vorschau-Basisbilds.
 const PREVIEW_MAX: u32 = 1600;
@@ -353,6 +354,76 @@ impl Page {
         let data = encode_jpeg(&imaging::thumbnail(&img, THUMB_MAX), 85)?;
         self.jpeg_thumb = Some((self.version, data.clone()));
         Ok(data)
+    }
+
+    /// Startwerte ersetzen (frisch angelegte Seite, z. B. Ausweiskopie).
+    pub fn set_defaults(&mut self, e: Edits) {
+        self.defaults = e.clone();
+        self.edits = e;
+        self.version += 1;
+    }
+
+    /// Auflösung des Vorschau-Basisbilds.
+    fn base_dpi(&mut self) -> Result<f32> {
+        let w = self.base_image()?.width().max(self.base_image()?.height()) as f32;
+        let ow = self.orig_size.0.max(self.orig_size.1).max(1) as f32;
+        Ok(self.dpi as f32 * w / ow)
+    }
+
+    /// Nach der Textrichtung drehen (Tesseract-OSD auf dem Basisbild). Gilt
+    /// auch als Startwert, damit „Zurücksetzen“ die Drehung behält.
+    pub fn auto_orient(&mut self, tmp: &Path) -> Result<()> {
+        let dpi = self.base_dpi()?.round() as u32;
+        let gray = imaging::to_gray(self.base_image()?);
+        if let Some(r) = ocr::orientation(&gray, dpi, tmp) {
+            self.edits.rotation = r;
+            self.defaults.rotation = r;
+            self.version += 1;
+        }
+        Ok(())
+    }
+
+    /// Erkannte Vorlage auf dem Glas (Anteile des ungeschnittenen Bilds).
+    pub fn detect_crop(&mut self) -> Result<Option<[f32; 4]>> {
+        let pad = self.base_dpi()? * 2.0 / 25.4;
+        let geo = self.geo(false)?;
+        Ok(analyze::auto_crop(&geo, pad))
+    }
+
+    /// Format „Auto“: auf die erkannte Vorlage zuschneiden.
+    pub fn auto_crop(&mut self) -> Result<()> {
+        if let Some(c) = self.detect_crop()? {
+            self.edits.crop = Some(c);
+            self.defaults.crop = Some(c);
+            self.version += 1;
+        }
+        Ok(())
+    }
+
+    pub fn is_blank(&mut self) -> Result<bool> {
+        Ok(analyze::is_blank(&self.geo(false)?))
+    }
+
+    /// Fertige Seite verkleinert und grau, höchstens `max_dpi` – Eingabe der
+    /// Texterkennung. Liefert Bild, dessen dpi und den Faktor zurück zur
+    /// vollen Auflösung.
+    pub fn ocr_image(&mut self, max_dpi: u32) -> Result<(GrayImage, u32, f32)> {
+        let img = self.render_full()?;
+        let (w, h) = img.dimensions();
+        let (img, dpi) = if self.dpi > max_dpi {
+            let s = max_dpi as f32 / self.dpi as f32;
+            let small = image::imageops::resize(
+                &img,
+                ((w as f32 * s) as u32).max(1),
+                ((h as f32 * s) as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+            (small, max_dpi)
+        } else {
+            (img, self.dpi)
+        };
+        let back = w as f32 / img.width() as f32;
+        Ok((imaging::to_gray(&img), dpi, back))
     }
 
     /// Großen Speicher freigeben (Vollbild-Caches), z. B. für Seiten, die

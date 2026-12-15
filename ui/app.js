@@ -22,11 +22,28 @@ const S = {
   busy: false,            // Scan oder Druck läuft
   history: new Map(),     // Seiten-ID -> Stapel früherer Edits (Rückgängig)
   redo: new Map(),
+  features: null,         // { ocr, ocrLang, germanMissing, orient }
+  duplex: {},             // Drucker -> kann beidseitig
 };
 
 const FORMATS = [
-  ["a4", "A4"], ["a5", "A5"], ["letter", "Letter"], ["full", "Glasfläche"],
+  ["auto", "Auto"], ["a4", "A4"], ["a5", "A5"], ["letter", "Letter"], ["full", "Glas"],
 ];
+const SCALES = [["actual", "100 %"], ["fill", "Blatt füllen"]];
+const NUPS = [[1, "1 Seite"], [2, "2 Seiten"]];
+const ONOFF = [[false, "Aus"], [true, "An"]];
+const BUTTON_ACTIONS = [
+  ["copy", "Kopieren"],
+  ["card", "Ausweis kopieren"],
+  ["scan", "Scannen"],
+  ["scan-color", "Scannen in Farbe"],
+  ["scan-gray", "Scannen in Graustufen"],
+  ["scan-bw", "Scannen in Schwarzweiß"],
+  ["save", "PDF speichern"],
+  ["save-compact", "Kompaktes PDF speichern (für E-Mail)"],
+  ["none", "Nichts tun"],
+];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MODES = { Color: "Farbe", Gray: "Graustufen", Lineart: "Schwarzweiß" };
 const QUALITY = [[3, "Entwurf"], [4, "Normal"], [5, "Hoch"]];
 
@@ -120,6 +137,7 @@ function togglePop(id, anchor) {
   if (id === "scanner-pop") renderScannerList();
   if (id === "printer-pop") renderPrinterList();
   if (id === "print-pop") preparePrintPop();
+  if (id === "pdf-pop") preparePdfPop();
   pop.hidden = false;
   const r = anchor.getBoundingClientRect();
   const w = pop.offsetWidth;
@@ -252,9 +270,25 @@ function renderDevices() {
   } else {
     pdot.dataset.state = "ok";
     plabel.textContent = pr.replaceAll("_", " ");
+    checkDuplex(pr);
   }
   if (openPop?.id === "scanner-pop") renderScannerList();
   renderHome();
+}
+
+/** Kann der Drucker beidseitig? Einmal je Drucker nachfragen. */
+function checkDuplex(printer) {
+  if (printer in S.duplex) return;
+  S.duplex[printer] = false;
+  invoke("printer_duplex", { printer })
+    .then((ok) => { S.duplex[printer] = ok; renderOptions(); })
+    .catch(() => {});
+}
+
+function printOptions() {
+  const st = S.settings;
+  const pr = activePrinter();
+  return { scale: st.printScale ?? "actual", nup: st.nup ?? 1, duplex: !!(st.duplex && pr && S.duplex[pr]) };
 }
 
 function renderScannerList() {
@@ -337,6 +371,11 @@ function renderOptions() {
   seg($("#opt-res"), res.map((r) => [r, `${r}`]), st.resolution, (v) => { st.resolution = Number(v); saveSettings(); });
 
   seg($("#opt-quality"), QUALITY, st.quality, (v) => { st.quality = Number(v); saveSettings(); });
+  seg($("#opt-scale"), SCALES, st.printScale, (v) => { st.printScale = v; saveSettings(); });
+  seg($("#opt-nup"), NUPS, st.nup, (v) => { st.nup = Number(v); saveSettings(); });
+  const pr = activePrinter();
+  $("#opt-duplex-wrap").hidden = !(pr && S.duplex[pr]);
+  seg($("#opt-duplex"), ONOFF, !!st.duplex, (v) => { st.duplex = v; saveSettings(); });
 }
 
 function renderHome() {
@@ -344,6 +383,7 @@ function renderHome() {
   const canScan = !!S.device && !S.busy;
   $("#tile-copy").classList.toggle("disabled", !canScan || !pr);
   $("#tile-scan").classList.toggle("disabled", !canScan);
+  $("#tile-card").classList.toggle("disabled", !canScan || !pr);
   // Drucker und Scanner stehen im Einstellungsfeld; hier nur, was fehlt
   $("#copy-sub").textContent = !S.device
     ? (S.devices === null ? "Scanner wird gesucht …" : "Kein Scanner verbunden")
@@ -368,7 +408,7 @@ $("#resume").addEventListener("click", () => showEditor());
 // ===================================================================== Scannen
 function scanArgs() {
   const st = S.settings;
-  return { device: S.device, source: st.source, resolution: st.resolution, mode: st.mode, format: st.format };
+  return { device: S.device, source: st.source, resolution: st.resolution, mode: st.mode, format: st.format, filter: null };
 }
 
 function isAdf() {
@@ -383,18 +423,22 @@ function sheetProgress(el, p) {
 }
 
 let unlistenProgress = null;
-async function runScan(onProgress, onPage) {
+async function runScan(onProgress, onPage, overrides = {}) {
   S.busy = true;
   renderHome();
+  // eine laufende Tastenabfrage hält das Gerät kurz belegt
+  await buttonPoll?.catch(() => {});
   unlistenProgress = await listen("scan-progress", (e) => onProgress(e.payload));
   const unPage = await listen("scan-page", (e) => onPage(e.payload));
   const unWarn = await listen("scan-warning", (e) => toast(`Einzug angehalten: ${e.payload}`, 6000));
+  const unSkip = await listen("scan-skipped", (e) => toast(`${e.payload} leere ${plural(e.payload, "Seite", "Seiten")} übersprungen.`, 5000));
   try {
-    return await invoke("scan", { args: scanArgs() });
+    return await invoke("scan", { args: { ...scanArgs(), ...overrides } });
   } finally {
     unlistenProgress();
     unPage();
     unWarn();
+    unSkip();
     S.busy = false;
     renderHome();
   }
@@ -478,20 +522,24 @@ async function startCopy() {
   }
 
   sheet.classList.add("done");
-  const n = pages.length;
+  await printJob(printer, copies, pages.length, startCopy);
+}
+
+/** Druckt die Seiten des Auftrags und bietet danach die nächsten Schritte an. */
+async function printJob(printer, copies, n, again) {
   $("#job-title").textContent = "Druckt …";
   $("#job-detail").textContent = `${n} ${plural(n, "Seite", "Seiten")}, ${copies} ${plural(copies, "Exemplar", "Exemplare")} auf ${printer.replaceAll("_", " ")}`;
   jobButtons([]);
   S.busy = true;
   renderHome();
   try {
-    await invoke("print", { args: { printer, copies, quality: S.settings.quality, ids: copyPages } });
+    await invoke("print", { args: { printer, copies, quality: S.settings.quality, ids: copyPages, ...printOptions() } });
   } catch (e) {
     S.busy = false;
     $("#job-title").textContent = "Drucken fehlgeschlagen";
     $("#job-detail").textContent = String(e);
     jobButtons([
-      { label: "Nachbearbeiten", primary: true, run: () => finishCopy(true).then(() => showEditor(copyPages[0])) },
+      { label: "Nachbearbeiten", primary: true, run: () => { const first = copyPages[0]; finishCopy(true).then(() => showEditor(first)); } },
       { label: "Verwerfen", key: "Esc", run: () => finishCopy(false) },
     ]);
     renderHome();
@@ -502,7 +550,7 @@ async function startCopy() {
   $("#job-title").textContent = "Kopie ist unterwegs";
   const ids = [...copyPages];
   jobButtons([
-    { label: "Noch eine Kopie", primary: true, key: "Enter", run: () => finishCopy(false).then(startCopy) },
+    { label: "Noch eine Kopie", primary: true, key: "Enter", run: () => finishCopy(false).then(again) },
     {
       label: "Nachbearbeiten",
       run: async () => {
@@ -516,11 +564,83 @@ async function startCopy() {
   ]);
 }
 
+// --------------------------------------------------------------- Ausweiskopie
+/** Wartet, bis der Nutzer im Auftragsfeld einen Knopf wählt. */
+function jobChoice(buttons) {
+  return new Promise((res) => jobButtons(buttons.map((b) => ({ ...b, run: () => res(b.value) }))));
+}
+
+async function startCard() {
+  const printer = activePrinter();
+  if (!S.device || !printer || S.busy) return;
+  if (S.view !== "home") showHome();
+  const copies = S.copies;
+  const sheet = $("#job-sheet");
+  const img = sheet.querySelector("img");
+  img.removeAttribute("src");
+  copyPages = [];
+  showJob(true);
+  // immer vom Glas, Farbe, 300 dpi: Karten sind klein und bunt
+  const glass = S.caps?.sources.find((s) => !s.adf && s.label !== "Film")?.id ?? S.settings.source;
+  const mode = (S.caps?.modes ?? ["Color"]).includes("Color") ? "Color" : "Gray";
+  const ids = [];
+  for (const [side, hint] of [
+    ["Vorderseite", "Karte mit der Vorderseite nach unten an die Ecke mit dem Pfeil legen."],
+    ["Rückseite", "Karte umdrehen und wieder an dieselbe Ecke legen."],
+  ]) {
+    $("#job-title").textContent = `${side} auflegen`;
+    $("#job-detail").textContent = hint;
+    sheet.classList.add("done");
+    const go = await jobChoice([
+      { label: `${side} scannen`, value: true, primary: true, key: "Enter" },
+      { label: "Abbrechen", value: false, key: "Esc" },
+    ]);
+    if (!go) return finishCopy(false);
+    $("#job-title").textContent = `Scannt ${side} …`;
+    sheetProgress(sheet, 0);
+    jobButtons([{ label: "Abbrechen", key: "Esc", run: () => invoke("cancel_scan") }]);
+    try {
+      const pages = await runScan(
+        (p) => { if (p.percent != null) sheetProgress(sheet, p.percent / 100); },
+        (page) => { copyPages.push(page.id); img.src = pageUrl(page, "thumb"); },
+        { source: glass, format: "card", resolution: 300, mode },
+      );
+      ids.push(pages[0].id);
+    } catch (e) {
+      if (/abgebrochen/i.test(String(e))) return finishCopy(false);
+      $("#job-title").textContent = "Scannen fehlgeschlagen";
+      $("#job-detail").textContent = String(e);
+      sheet.classList.add("done");
+      jobButtons([
+        { label: "Neu beginnen", primary: true, key: "Enter", run: () => finishCopy(false).then(startCard) },
+        { label: "Zurück", key: "Esc", run: () => finishCopy(false) },
+      ]);
+      return;
+    }
+  }
+  $("#job-title").textContent = "Setzt zusammen …";
+  $("#job-detail").textContent = "";
+  jobButtons([]);
+  try {
+    const page = await invoke("compose_card", { front: ids[0], back: ids[1] });
+    copyPages = [page.id];
+    img.src = pageUrl(page, "thumb");
+  } catch (e) {
+    $("#job-title").textContent = "Zusammensetzen fehlgeschlagen";
+    $("#job-detail").textContent = String(e);
+    jobButtons([{ label: "Zurück", key: "Esc", run: () => finishCopy(false) }]);
+    return;
+  }
+  sheet.classList.add("done");
+  await printJob(printer, copies, 1, startCard);
+}
+
+$("#btn-card").addEventListener("click", startCard);
 $("#btn-copy").addEventListener("click", startCopy);
 $("#btn-scan").addEventListener("click", () => scanIntoEditor());
 
 // --------------------------------------------------------------- Scan → Editor
-async function scanIntoEditor() {
+async function scanIntoEditor(overrides = {}) {
   if (!S.device || S.busy) return;
   showEditor();
   const overlay = $("#canvas-scan");
@@ -552,6 +672,7 @@ async function scanIntoEditor() {
         renderPages();
         selectPage(page.id);
       },
+      overrides,
     );
     if (got > 1) toast(`${got} Seiten eingezogen.`);
   } catch (e) {
@@ -1162,6 +1283,14 @@ $("#crop-start").addEventListener("click", startCrop);
 $("#crop-apply").addEventListener("click", applyCrop);
 $("#crop-cancel").addEventListener("click", cancelCrop);
 $("#crop-all").addEventListener("click", () => { cropRect = [0, 0, 1, 1]; drawCrop(); });
+$("#crop-detect").addEventListener("click", async () => {
+  const p = cur();
+  if (!p || !cropping) return;
+  const r = await invoke("detect_crop", { id: p.id }).catch(() => null);
+  if (!cropping) return;
+  if (r) { cropRect = r; drawCrop(); }
+  else toast("Keine Blattkante gefunden. Bitte den Rahmen von Hand ziehen.");
+});
 
 // ===================================================================== Ausgabe
 function today() {
@@ -1169,7 +1298,33 @@ function today() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-async function savePdf() {
+function preparePdfPop() {
+  const f = S.features;
+  $("#pdf-ocr-wrap").hidden = !f?.ocr;
+  $("#pdf-ocr").checked = S.settings.ocr !== false;
+  $("#pdf-ocr-hint").textContent = f?.germanMissing
+    ? "Offline. Für deutsche Umlaute das Paket tesseract-ocr-deu installieren."
+    : "Offline; Text lässt sich suchen und kopieren";
+  pdfSizeLabels();
+}
+function pdfSizeLabels() {
+  const compact = !!S.settings.pdfCompact;
+  setSeg($("#pdf-size"), compact ? "compact" : "full");
+  $("#pdf-size-hint").textContent = compact
+    ? "JPEG mit 200 dpi – klein genug für E-Mails."
+    : "Verlustfrei in Scan-Auflösung.";
+}
+$("#pdf-ocr").addEventListener("change", (e) => { S.settings.ocr = e.target.checked; saveSettings(); });
+$("#pdf-size").addEventListener("click", (e) => {
+  const v = e.target.closest("button")?.dataset.v;
+  if (!v) return;
+  S.settings.pdfCompact = v === "compact";
+  saveSettings();
+  pdfSizeLabels();
+});
+$("#pdf-go").addEventListener("click", () => { closePop(); savePdf(); });
+
+async function savePdf({ compact = S.settings.pdfCompact } = {}) {
   if (!S.pages.length || S.busy) return;
   const dir = S.settings.lastDir;
   const name = `Scan ${today()}.pdf`;
@@ -1181,20 +1336,26 @@ async function savePdf() {
   if (!path) return;
   S.busy = true;
   renderEditorChrome();
-  busyPill("Speichert PDF …", 200);
+  const ocr = !!S.features?.ocr && S.settings.ocr !== false;
+  busyPill(ocr ? "Texterkennung …" : "Speichert PDF …", 200);
+  const unProg = await listen("pdf-progress", (e) => {
+    const [done, total] = e.payload;
+    busyPill(done < total ? `Texterkennung: Seite ${done + 1} von ${total} …` : "Speichert PDF …");
+  });
   try {
-    const saved = await invoke("save_pdf", { path, ids: null });
+    const saved = await invoke("save_pdf", { args: { path, ids: null, ocr, compact: !!compact } });
     S.settings.lastDir = saved.substring(0, saved.lastIndexOf("/"));
     toast(`Gespeichert: ${saved.split("/").pop()}`);
   } catch (e) {
     fail("Speichern fehlgeschlagen", e);
   } finally {
+    unProg();
     S.busy = false;
     busyPill(null);
     renderEditorChrome();
   }
 }
-$("#btn-pdf").addEventListener("click", savePdf);
+
 
 let prCopies = 1;
 let prRange = "all";
@@ -1211,6 +1372,13 @@ function preparePrintPop() {
   $("#pr-copies").textContent = prCopies;
   seg($("#pr-quality"), QUALITY, S.settings.quality, (v) => { S.settings.quality = Number(v); saveSettings(); });
   setSeg($("#pr-range"), prRange);
+  const st = S.settings;
+  seg($("#pr-scale"), SCALES, st.printScale, (v) => { st.printScale = v; saveSettings(); renderOptions(); });
+  seg($("#pr-nup"), NUPS, st.nup, (v) => { st.nup = Number(v); saveSettings(); renderOptions(); });
+  const duplexOk = () => !!S.duplex[sel.value];
+  $("#pr-duplex-wrap").hidden = !duplexOk();
+  seg($("#pr-duplex"), ONOFF, !!st.duplex, (v) => { st.duplex = v; saveSettings(); renderOptions(); });
+  sel.onchange = () => { checkDuplex(sel.value); $("#pr-duplex-wrap").hidden = !duplexOk(); };
   $("#pr-range").querySelector('[data-v="one"]').disabled = S.pages.length < 2;
 }
 $("#pr-minus").addEventListener("click", () => { prCopies = Math.max(1, prCopies - 1); $("#pr-copies").textContent = prCopies; });
@@ -1228,7 +1396,8 @@ $("#pr-go").addEventListener("click", async () => {
   busyPill("Sendet an den Drucker …", 200);
   try {
     const ids = prRange === "one" && S.current != null ? [S.current] : null;
-    await invoke("print", { args: { printer, copies: prCopies, quality: S.settings.quality, ids } });
+    const duplex = !!(S.settings.duplex && S.duplex[printer]);
+    await invoke("print", { args: { printer, copies: prCopies, quality: S.settings.quality, ids, ...printOptions(), duplex } });
     toast(`An ${printer.replaceAll("_", " ")} gesendet.`);
   } catch (e) {
     fail("Drucken fehlgeschlagen", e);
@@ -1267,6 +1436,10 @@ function openSettings() {
     saveSettings();
   });
   $("#set-update-check").checked = st.updateCheck !== false;
+  $("#set-orient-wrap").hidden = !S.features?.orient;
+  $("#set-orient").checked = st.autoOrient !== false;
+  $("#set-blank").checked = st.skipBlank !== false;
+  renderButtonMap();
   invoke("app_version").then((v) => ($("#set-version").textContent = `Installiert: Version ${v}`)).catch(() => {});
   $("#settings").showModal();
   $("#settings .btn-primary").focus();
@@ -1292,6 +1465,102 @@ $("#set-printer").addEventListener("change", (e) => {
   renderDevices();
 });
 $("#open-settings").addEventListener("click", openSettings);
+$("#set-orient").addEventListener("change", (e) => { S.settings.autoOrient = e.target.checked; saveSettings(); });
+$("#set-blank").addEventListener("change", (e) => { S.settings.skipBlank = e.target.checked; saveSettings(); });
+
+function buttonLabel(key) {
+  return `Taste ${key.replace(/^[tb]/, "")}`;
+}
+
+function renderButtonMap() {
+  const box = $("#set-buttons");
+  box.innerHTML = "";
+  const map = S.settings.buttons ?? {};
+  const keys = Object.keys(map).sort();
+  $("#set-buttons-wrap").hidden = !keys.length && !S.caps?.buttons;
+  for (const key of keys) {
+    const row = document.createElement("div");
+    row.className = "button-row";
+    const label = document.createElement("span");
+    label.textContent = buttonLabel(key);
+    const sel = document.createElement("select");
+    for (const [v, l] of BUTTON_ACTIONS) sel.add(new Option(l, v));
+    sel.value = map[key];
+    sel.addEventListener("change", () => { S.settings.buttons[key] = sel.value; saveSettings(); });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.title = "Zuordnung entfernen";
+    del.innerHTML = icon("trash");
+    del.addEventListener("click", () => { delete S.settings.buttons[key]; saveSettings(); renderButtonMap(); });
+    row.append(label, sel, del);
+    box.append(row);
+  }
+}
+
+// ===================================================================== Scannertasten
+/** Fragt die Tasten des Scanners regelmäßig ab (nur USB-Geräte, die Tasten
+ *  melden). Eine unbekannte Taste wird beim ersten Druck zugeordnet. */
+let buttonPoll = null;
+async function buttonLoop() {
+  for (;;) {
+    await sleep(1200);
+    const dev = S.device;
+    if (!dev || !S.caps?.buttons || isNetwork(dev) || S.busy || document.querySelector("dialog[open]")) continue;
+    buttonPoll = invoke("poll_buttons", { device: dev });
+    let key = null;
+    try { key = await buttonPoll; } catch { /* Gerät kurz weg */ }
+    buttonPoll = null;
+    if (key && dev === S.device && !S.busy) await onScannerButton(key);
+  }
+}
+
+async function onScannerButton(key) {
+  let action = S.settings.buttons?.[key];
+  if (!action) {
+    action = await chooseButtonAction(key);
+    if (!action) return;
+    S.settings.buttons = { ...(S.settings.buttons ?? {}), [key]: action };
+    saveSettings();
+  }
+  runButtonAction(action);
+}
+
+function chooseButtonAction(key) {
+  const dlg = $("#button-dlg");
+  $("#button-dlg-title").textContent = `${buttonLabel(key)} am Scanner`;
+  const sel = $("#button-dlg-action");
+  sel.innerHTML = "";
+  for (const [v, l] of BUTTON_ACTIONS) sel.add(new Option(l, v));
+  sel.value = "copy";
+  dlg.returnValue = "";
+  dlg.showModal();
+  sel.focus();
+  return new Promise((res) => dlg.addEventListener("close", () => res(dlg.returnValue === "ok" ? sel.value : null), { once: true }));
+}
+
+function runButtonAction(action) {
+  // Wartet das Auftragsfeld auf „weiter“ (z. B. Rückseite scannen), gilt
+  // jede Taste als Bestätigung.
+  if (S.view === "home" && !$("#job").hidden) {
+    $("#job-buttons .btn-primary")?.click();
+    return;
+  }
+  switch (action) {
+    case "copy": if (S.view !== "home") showHome(); return startCopy();
+    case "card": return startCard();
+    case "scan": return scanIntoEditor();
+    case "scan-color": return scanIntoEditor({ mode: "Color", filter: "color" });
+    case "scan-gray": return scanIntoEditor({ mode: "Gray", filter: "gray" });
+    case "scan-bw": return scanIntoEditor({ mode: "Gray", filter: "bw" });
+    case "save":
+    case "save-compact":
+      if (!S.pages.length) return toast("Noch keine Seiten zum Speichern.");
+      if (S.view !== "editor") showEditor();
+      return savePdf(action === "save-compact" ? { compact: true } : {});
+  }
+}
+
 $("#set-update-check").addEventListener("change", (e) => {
   S.settings.updateCheck = e.target.checked;
   saveSettings();
@@ -1394,6 +1663,7 @@ document.addEventListener("keydown", (e) => {
     }
     if (k === "Enter" && !e.target.closest("button")) { e.preventDefault(); return startCopy(); }
     if (k.toLowerCase() === "s" && !ctrl) return scanIntoEditor();
+    if (k.toLowerCase() === "a" && !ctrl) return startCard();
     if (k === "+" || k === "ArrowUp") return setCopies(S.copies + 1);
     if (k === "-" || k === "ArrowDown") return setCopies(S.copies - 1);
     return;
@@ -1404,6 +1674,7 @@ document.addEventListener("keydown", (e) => {
     if (k === "Enter") { e.preventDefault(); applyCrop(); }
     return;
   }
+  if (openPop?.id === "pdf-pop" && k === "Enter") { e.preventDefault(); return $("#pdf-go").click(); }
   if (ctrl && k.toLowerCase() === "s") { e.preventDefault(); return savePdf(); }
   if (ctrl && k.toLowerCase() === "p") { e.preventDefault(); if (!$("#btn-print").disabled) togglePop("print-pop", $("#btn-print")); return; }
   if (ctrl && k.toLowerCase() === "z") { e.preventDefault(); return undo(e.shiftKey); }
@@ -1435,6 +1706,7 @@ document.addEventListener("keydown", (e) => {
 async function init() {
   hydrateIcons();
   S.settings = await invoke("get_settings");
+  invoke("features").then((f) => (S.features = f)).catch(() => {});
   await applyTheme();
   renderOptions();
   renderHome();
@@ -1443,6 +1715,7 @@ async function init() {
   // Update-Prüfung erst nach der Gerätesuche – die hat Vorrang
   setTimeout(() => { if (S.settings.updateCheck !== false) checkUpdate(); }, 4000);
   await findDevices();
+  buttonLoop();
 }
 
 init().catch((e) => fail("Start fehlgeschlagen", e));
