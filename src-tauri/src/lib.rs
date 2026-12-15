@@ -123,9 +123,15 @@ fn system_theme(window: tauri::Window) -> String {
     }
 }
 
+/// Sucht Scanner; jedes gefundene Gerät kommt sofort als `device-found`.
 #[tauri::command]
-async fn list_devices() -> Result<Vec<sane::Device>, String> {
-    blocking(|| Ok(sane::list_devices())).await
+async fn list_devices(app: AppHandle) -> Result<Vec<sane::Device>, String> {
+    blocking(move || {
+        Ok(sane::discover(|d| {
+            let _ = app.emit("device-found", d.clone());
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -408,8 +414,9 @@ fn serve_image(app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
         match kind {
             "thumb" => p.thumb_jpeg(),
             "full" => p.full_jpeg(),
-            "preview" => p.preview_jpeg(false),
-            "uncropped" => p.preview_jpeg(true),
+            "preview" => p.preview_jpeg(page::Preview::Final),
+            "uncropped" => p.preview_jpeg(page::Preview::Uncropped),
+            "plain" => p.preview_jpeg(page::Preview::Plain),
             _ => return Err("unbekannte Bildart".into()),
         }
         .map_err(err)?
@@ -538,16 +545,18 @@ mod hardware {
         e.brightness = 1.1;
         page.set_edits(e);
         let t = std::time::Instant::now();
-        let prev = page.preview_jpeg(false).unwrap();
+        let prev = page.preview_jpeg(page::Preview::Final).unwrap();
         println!("Vorschau nach Regler: {:?} ({} KB)", t.elapsed(), prev.len() / 1024);
         let mut e = page.edits.clone();
         e.contrast = 1.2;
         page.set_edits(e);
         let t = std::time::Instant::now();
-        page.preview_jpeg(false).unwrap();
+        page.preview_jpeg(page::Preview::Final).unwrap();
         println!("zweite Reglerbewegung: {:?}", t.elapsed());
         let info = page.info();
-        println!("Maße {}x{} (Version {}/{})", info.width, info.height, info.rendered_version, info.version);
+        println!("Maße {}x{} (Miniatur {}/{})", info.width, info.height, info.thumb_version, info.version);
+        let full = page.render_full().unwrap();
+        assert_eq!(full.dimensions(), (info.width, info.height), "berechnete Maße falsch");
 
         let pdf_path = dir.join("test.pdf");
         let img = page.render_full().unwrap();

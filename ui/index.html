@@ -13,83 +13,87 @@
     <header class="topbar">
       <div class="brand">CopyScan</div>
       <div class="devices">
-        <button class="chip" id="scanner-chip" data-popover="scanner-pop" title="Scanner wählen">
-          <span class="dot" data-state="searching"></span>
-          <span class="chip-label">Suche Scanner …</span>
-        </button>
-        <button class="chip" id="printer-chip" data-popover="printer-pop" title="Drucker wählen">
-          <span class="dot" data-state="searching"></span>
-          <span class="chip-label">Suche Drucker …</span>
-        </button>
         <button class="icon-btn" id="open-settings" title="Einstellungen (Strg+,)" data-icon="settings"></button>
       </div>
     </header>
 
     <main class="home-main">
-      <div class="actions" id="actions">
-        <!-- Kopieren: die "Start-Taste" -->
-        <div class="tile tile-copy" id="tile-copy">
-          <button class="tile-hit" id="btn-copy" aria-describedby="copy-sub">
-            <span class="tile-icon" data-icon="copy"></span>
-            <span class="tile-title">Kopieren</span>
-            <span class="tile-sub" id="copy-sub">Scannen und sofort drucken</span>
-          </button>
-          <div class="stepper" aria-label="Exemplare">
-            <button class="step" id="copies-minus" aria-label="Ein Exemplar weniger" data-icon="minus"></button>
-            <output id="copies" aria-live="polite">1</output>
-            <button class="step" id="copies-plus" aria-label="Ein Exemplar mehr" data-icon="plus"></button>
-            <span class="stepper-unit" id="copies-unit">Exemplar</span>
+      <div class="home-grid">
+        <div class="home-left">
+          <div class="actions" id="actions">
+            <!-- Kopieren: die "Start-Taste" -->
+            <div class="tile tile-copy" id="tile-copy">
+              <button class="tile-hit" id="btn-copy" aria-describedby="copy-sub">
+                <span class="tile-icon" data-icon="copy"></span>
+                <span class="tile-title">Kopieren</span>
+                <span class="tile-sub" id="copy-sub">Scannen und sofort drucken</span>
+              </button>
+              <div class="stepper" aria-label="Exemplare">
+                <button class="step" id="copies-minus" aria-label="Ein Exemplar weniger" data-icon="minus"></button>
+                <output id="copies" aria-live="polite">1</output>
+                <button class="step" id="copies-plus" aria-label="Ein Exemplar mehr" data-icon="plus"></button>
+                <span class="stepper-unit" id="copies-unit">Exemplar</span>
+              </div>
+              <kbd class="tile-key">Enter</kbd>
+            </div>
+
+            <div class="tile tile-scan" id="tile-scan">
+              <button class="tile-hit" id="btn-scan">
+                <span class="tile-icon" data-icon="scan"></span>
+                <span class="tile-text">
+                  <span class="tile-title">Scannen</span>
+                  <span class="tile-sub">Seiten erfassen, prüfen, als PDF speichern</span>
+                </span>
+              </button>
+              <kbd class="tile-key">S</kbd>
+            </div>
           </div>
-          <kbd class="tile-key">Enter</kbd>
-        </div>
 
-        <div class="tile tile-scan" id="tile-scan">
-          <button class="tile-hit" id="btn-scan">
-            <span class="tile-icon" data-icon="scan"></span>
-            <span class="tile-title">Scannen</span>
-            <span class="tile-sub">Seiten erfassen, prüfen, als PDF speichern</span>
+          <!-- Fortschritt der Schnellkopie ersetzt die Kacheln -->
+          <div class="job" id="job" hidden>
+            <div class="sheet-anim" id="job-sheet"><div class="scanline"></div><img alt=""></div>
+            <div class="job-text">
+              <h2 id="job-title">Scannt …</h2>
+              <p id="job-detail"></p>
+              <div class="job-buttons" id="job-buttons"></div>
+            </div>
+          </div>
+
+          <button class="resume" id="resume" hidden>
+            <span id="resume-text"></span>
+            <span class="resume-go">Weiterbearbeiten <span data-icon="chevron-right"></span></span>
           </button>
-          <kbd class="tile-key">S</kbd>
         </div>
-      </div>
 
-      <!-- Fortschritt der Schnellkopie ersetzt die Kacheln -->
-      <div class="job" id="job" hidden>
-        <div class="sheet-anim" id="job-sheet"><div class="scanline"></div><img alt=""></div>
-        <div class="job-text">
-          <h2 id="job-title">Scannt …</h2>
-          <p id="job-detail"></p>
-          <div class="job-buttons" id="job-buttons"></div>
-        </div>
+        <!-- Einstellungen, nach Gerät gegliedert -->
+        <aside class="panel" id="options" aria-label="Einstellungen für Scan und Druck">
+          <section class="panel-sec">
+            <h2 class="panel-title">Scanner</h2>
+            <button class="device" id="scanner-chip" data-popover="scanner-pop" title="Scanner wählen">
+              <span class="dot" data-state="searching"></span>
+              <span class="chip-label">Suche Scanner …</span>
+              <span class="device-chev" data-icon="chevron-down"></span>
+            </button>
+            <div class="row" id="opt-source-wrap" hidden>
+              <span class="row-label">Vorlage</span><div class="seg" id="opt-source"></div>
+            </div>
+            <div class="row"><span class="row-label">Format</span><div class="seg" id="opt-format"></div></div>
+            <div class="row"><span class="row-label">Farbe</span><div class="seg" id="opt-mode"></div></div>
+            <div class="row" title="Punkte pro Zoll. 300 reicht für Text, 600 für feine Details.">
+              <span class="row-label">Auflösung</span><div class="seg" id="opt-res"></div><span class="row-unit">dpi</span>
+            </div>
+          </section>
+          <section class="panel-sec">
+            <h2 class="panel-title">Drucker</h2>
+            <button class="device" id="printer-chip" data-popover="printer-pop" title="Drucker wählen">
+              <span class="dot" data-state="searching"></span>
+              <span class="chip-label">Suche Drucker …</span>
+              <span class="device-chev" data-icon="chevron-down"></span>
+            </button>
+            <div class="row"><span class="row-label">Qualität</span><div class="seg" id="opt-quality"></div></div>
+          </section>
+        </aside>
       </div>
-
-      <div class="options" id="options">
-        <div class="opt" id="opt-source-wrap" hidden>
-          <span class="opt-label">Vorlage</span>
-          <div class="seg" id="opt-source"></div>
-        </div>
-        <div class="opt">
-          <span class="opt-label">Format</span>
-          <div class="seg" id="opt-format"></div>
-        </div>
-        <div class="opt">
-          <span class="opt-label">Farbe</span>
-          <div class="seg" id="opt-mode"></div>
-        </div>
-        <div class="opt">
-          <span class="opt-label">Auflösung</span>
-          <div class="seg" id="opt-res"></div>
-        </div>
-        <div class="opt">
-          <span class="opt-label">Druck</span>
-          <div class="seg" id="opt-quality"></div>
-        </div>
-      </div>
-
-      <button class="resume" id="resume" hidden>
-        <span id="resume-text"></span>
-        <span class="resume-go">Weiterbearbeiten <span data-icon="chevron-right"></span></span>
-      </button>
     </main>
   </section>
 
@@ -251,5 +255,22 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>
+
+  <!-- Regler-Vorschau beim Ziehen: Helligkeit, dann Kontrast um den Mittelwert
+       (jede Stufe wird wie bei Pillow auf 0..1 begrenzt) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="live-adjust" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR id="lb-r" type="linear" slope="1" intercept="0"/>
+        <feFuncG id="lb-g" type="linear" slope="1" intercept="0"/>
+        <feFuncB id="lb-b" type="linear" slope="1" intercept="0"/>
+      </feComponentTransfer>
+      <feComponentTransfer>
+        <feFuncR id="lc-r" type="linear" slope="1" intercept="0"/>
+        <feFuncG id="lc-g" type="linear" slope="1" intercept="0"/>
+        <feFuncB id="lc-b" type="linear" slope="1" intercept="0"/>
+      </feComponentTransfer>
+    </filter>
+  </svg>
 </body>
 </html>

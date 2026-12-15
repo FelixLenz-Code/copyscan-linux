@@ -78,25 +78,97 @@ fn is_document_scanner(id: &str) -> bool {
     !id.starts_with("v4l:")
 }
 
-pub fn list_devices() -> Vec<Device> {
-    let out = run_with_timeout(Command::new("scanimage").arg("-L"), Duration::from_secs(60))
-        .unwrap_or_default();
+fn parse_devices(out: &str) -> Vec<Device> {
     let re = Regex::new(r"device `([^']+)' is an? (.+)").unwrap();
-    let mut devices: Vec<Device> = re
-        .captures_iter(&out)
+    re.captures_iter(out)
         .map(|c| Device { id: c[1].to_string(), name: tidy_name(c[2].trim()) })
         .filter(|d| is_document_scanner(&d.id))
-        .collect();
-    // eSCL und airscan melden dasselbe Netzwerkgerät oft doppelt: das native
-    // escl-Backend bevorzugen und den airscan-Doppelgänger weglassen.
-    let has_escl = devices.iter().any(|d| d.id.starts_with("escl:"));
-    if has_escl {
+        .collect()
+}
+
+/// Aufräumen und sortieren: eSCL und airscan melden dasselbe Netzwerkgerät
+/// oft doppelt (das native escl-Backend gewinnt); lokale USB-Scanner zuerst,
+/// denn sie sind meist der gemeinte Kopierer.
+pub fn tidy_devices(mut devices: Vec<Device>) -> Vec<Device> {
+    if devices.iter().any(|d| d.id.starts_with("escl:")) {
         devices.retain(|d| !d.id.starts_with("airscan:"));
     }
-    // Lokale (USB-)Scanner zuerst: Sie sind meist der gemeinte Kopierer und
-    // antworten schneller als Netzwerkgeräte.
+    let mut seen = std::collections::HashSet::new();
+    devices.retain(|d| seen.insert(d.id.clone()));
     devices.sort_by_key(|d| is_network(&d.id));
     devices
+}
+
+const SANE_DIR: &str = "/etc/sane.d";
+
+/// Backends aus dll.conf und dll.d/ (ohne Webcam-Backends).
+fn backends() -> Vec<String> {
+    let mut files = vec![PathBuf::from(SANE_DIR).join("dll.conf")];
+    if let Ok(rd) = std::fs::read_dir(PathBuf::from(SANE_DIR).join("dll.d")) {
+        files.extend(rd.flatten().map(|e| e.path()));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for line in text.lines() {
+            let name = line.split('#').next().unwrap_or("").trim();
+            if !name.is_empty() && name != "v4l" && !out.iter().any(|b| b == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Sucht Scanner parallel – je SANE-Backend ein eigener `scanimage -L`.
+///
+/// Ein gemeinsamer Aufruf lädt alle (~80) Backends nacheinander und wartet auf
+/// die Netzwerksuche: ~12 s. Einzeln meldet sich ein USB-Scanner nach ~0,5 s;
+/// `on_found` wird für jedes Gerät sofort aufgerufen, langsame Netzwerk-
+/// Backends laufen im Hintergrund weiter.
+pub fn discover(on_found: impl Fn(&Device) + Sync) -> Vec<Device> {
+    let list = backends();
+    let base = std::env::temp_dir().join(format!("copyscan_sane_{}", std::process::id()));
+    if list.is_empty() || std::fs::create_dir_all(&base).is_err() {
+        // Kein lesbares dll.conf: klassisch alles auf einmal
+        let out = run_with_timeout(Command::new("scanimage").arg("-L"), Duration::from_secs(60))
+            .unwrap_or_default();
+        let devs = tidy_devices(parse_devices(&out));
+        devs.iter().for_each(&on_found);
+        return devs;
+    }
+    let queue = Mutex::new(list);
+    let found: Mutex<Vec<Device>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..12 {
+            scope.spawn(|| loop {
+                let Some(backend) = queue.lock().unwrap().pop() else { break };
+                let dir = base.join(&backend);
+                if std::fs::create_dir_all(dir.join("dll.d")).is_err()
+                    || std::fs::write(dir.join("dll.conf"), format!("{backend}\n")).is_err()
+                {
+                    continue;
+                }
+                // Abschließender Doppelpunkt: Backend-eigene Konfiguration
+                // (pixma.conf …) weiter aus den Standardordnern lesen.
+                let cfg = format!("{}:", dir.display());
+                let out = run_with_timeout(
+                    Command::new("scanimage").arg("-L").env("SANE_CONFIG_DIR", cfg),
+                    Duration::from_secs(30),
+                )
+                .unwrap_or_default();
+                for d in parse_devices(&out) {
+                    let mut f = found.lock().unwrap();
+                    if !f.iter().any(|x| x.id == d.id) {
+                        on_found(&d);
+                        f.push(d);
+                    }
+                }
+            });
+        }
+    });
+    let _ = std::fs::remove_dir_all(&base);
+    tidy_devices(found.into_inner().unwrap())
 }
 
 fn is_network(id: &str) -> bool {
@@ -106,7 +178,7 @@ fn is_network(id: &str) -> bool {
 /// "CANON Canoscan 8800F multi-function peripheral" -> "Canon CanoScan 8800F"
 fn tidy_name(raw: &str) -> String {
     let mut s = raw.to_string();
-    for suffix in [" multi-function peripheral", " flatbed scanner", " virtual device", " scanner"] {
+    for suffix in [" multi-function peripheral", " flatbed scanner", " virtual device", " scanner", " platen,adf", " platen", " adf"] {
         if let Some(stripped) = s.strip_suffix(suffix) {
             s = stripped.to_string();
         }
@@ -411,5 +483,17 @@ mod tests {
     fn namen_aufraeumen() {
         assert_eq!(tidy_name("CANON Canoscan 8800F multi-function peripheral"), "Canon CanoScan 8800F");
         assert_eq!(tidy_name("Brother MFC-J5910DW MFC-J5910DW"), "Brother MFC-J5910DW");
+    }
+}
+
+/// Live-Messung: `cargo test discover_live -- --ignored --nocapture`
+#[cfg(test)]
+mod live {
+    #[test]
+    #[ignore]
+    fn discover_live() {
+        let t = std::time::Instant::now();
+        let all = super::discover(|d| println!("{:>6} ms  {}  ({})", t.elapsed().as_millis(), d.name, d.id));
+        println!("fertig nach {} ms: {:?}", t.elapsed().as_millis(), all.iter().map(|d| &d.name).collect::<Vec<_>>());
     }
 }

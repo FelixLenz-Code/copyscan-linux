@@ -41,6 +41,12 @@ pub fn to_gray(img: &RgbImage) -> GrayImage {
     out
 }
 
+/// Mittlere Helligkeit (Luma) eines Bildes.
+pub fn mean_luma(img: &RgbImage) -> f32 {
+    let sum: u64 = img.pixels().map(|p| luma(p) as u64).sum();
+    sum as f32 / (img.width() as u64 * img.height() as u64).max(1) as f32
+}
+
 /// Seitenverhältnis-erhaltend verkleinern, sodass die längste Kante `max` ist.
 pub fn thumbnail(img: &RgbImage, max: u32) -> RgbImage {
     let (w, h) = img.dimensions();

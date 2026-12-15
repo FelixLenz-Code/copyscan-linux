@@ -9,6 +9,7 @@ const P = {
   minus: '<path d="M6 12h12"/>',
   plus: '<path d="M12 6v12M6 12h12"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  "chevron-down": '<path d="M6 9.5l6 6 6-6"/>',
   "chevron-left": '<path d="M14.5 6l-6 6 6 6"/>',
   "chevron-right": '<path d="M9.5 6l6 6-6 6"/>',
   "rotate-l": '<path d="M4.5 9.5A8 8 0 1 1 4 14"/><path d="M4 4.5v5h5"/>',

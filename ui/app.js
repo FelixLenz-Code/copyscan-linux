@@ -142,33 +142,68 @@ function activePrinter() {
   return list[0];
 }
 
-function deviceName(id) {
-  return S.devices?.find((d) => d.id === id)?.name ?? S.settings.scannerName ?? id;
+/** Bisher bekannte Scanner: fertige Liste oder die schon gemeldeten. */
+function knownDevices() {
+  return S.devices ?? S.found ?? [];
 }
 
+function deviceName(id) {
+  return knownDevices().find((d) => d.id === id)?.name ?? S.settings.scannerName ?? id;
+}
+
+function isNetwork(id) {
+  return /^(escl|airscan|net):/.test(id) || id.includes(":net");
+}
+
+/** Scannersuche: Das Backend meldet jedes Gerät, sobald es antwortet. Der
+ *  gespeicherte Standard (oder sonst der erste USB-Scanner) ist damit nach
+ *  etwa einer Sekunde bereit, während Netzwerkgeräte noch gesucht werden. */
 async function findDevices() {
+  const saved = S.settings.scanner;
   S.devices = null;
-  S.device = null;
+  S.found = [];
+  const keep = S.device; // bei „Neu suchen“ das aktive Gerät behalten
   renderDevices();
+  const take = (id) => {
+    if (S.device === id) return;
+    S.device = id;
+    renderDevices();
+    probeDevice();
+  };
+  const unlisten = await listen("device-found", (e) => {
+    S.found.push(e.payload);
+    const id = e.payload.id;
+    if (!S.device && (id === saved || id === keep || (!saved && !keep && !isNetwork(id)))) take(id);
+    else renderDevices();
+  });
   try {
     S.devices = await invoke("list_devices");
   } catch {
-    S.devices = [];
+    S.devices = S.found;
+  } finally {
+    unlisten();
   }
-  const saved = S.settings.scanner;
-  S.device = S.devices.find((d) => d.id === saved)?.id ?? S.devices[0]?.id ?? null;
+  const ok = (id) => id && S.devices.some((d) => d.id === id);
+  if (!ok(S.device)) {
+    S.device = null;
+    const pick = [saved, keep].find(ok) ?? S.devices[0]?.id ?? null;
+    if (pick) take(pick);
+  }
   renderDevices();
-  await probeDevice();
 }
 
+/** Fähigkeiten des Geräts abfragen. Die zuletzt bekannten stehen sofort da
+ *  (aus dem Speicher der Oberfläche), damit das Einstellungsfeld nicht springt. */
 async function probeDevice() {
-  S.caps = null;
-  renderOptions();
-  if (!S.device) return;
   const dev = S.device;
+  const key = `caps:${dev}`;
+  try { S.caps = dev ? JSON.parse(localStorage.getItem(key)) : null; } catch { S.caps = null; }
+  renderOptions();
+  if (!dev) return;
   const caps = await invoke("probe_device", { device: dev }).catch(() => null);
   if (dev !== S.device) return; // inzwischen gewechselt
-  S.caps = caps ?? { sources: [], resolutions: [150, 300, 600, 1200], modes: ["Color", "Gray", "Lineart"] };
+  if (caps && (caps.sources.length || caps.modes.length)) localStorage.setItem(key, JSON.stringify(caps));
+  S.caps = caps ?? S.caps ?? { sources: [], resolutions: [150, 300, 600, 1200], modes: ["Color", "Gray", "Lineart"] };
   renderOptions();
 }
 
@@ -186,7 +221,8 @@ function renderDevices() {
   const sc = $("#scanner-chip");
   const sdot = sc.querySelector(".dot");
   const slabel = sc.querySelector(".chip-label");
-  if (S.devices === null) {
+  sc.dataset.searching = String(!S.device && S.devices === null);
+  if (!S.device && S.devices === null) {
     sdot.dataset.state = "searching";
     slabel.textContent = "Suche Scanner …";
     sc.title = "";
@@ -198,7 +234,7 @@ function renderDevices() {
     sdot.dataset.state = "ok";
     slabel.textContent = deviceName(S.device);
     const saved = S.settings.scanner;
-    sc.title = saved && saved !== S.device && !S.devices.some((d) => d.id === saved)
+    sc.title = saved && saved !== S.device && S.devices && !S.devices.some((d) => d.id === saved)
       ? `Standard-Scanner „${S.settings.scannerName ?? saved}“ ist nicht verbunden`
       : "Scanner wählen";
   }
@@ -217,18 +253,16 @@ function renderDevices() {
     pdot.dataset.state = "ok";
     plabel.textContent = pr.replaceAll("_", " ");
   }
+  if (openPop?.id === "scanner-pop") renderScannerList();
   renderHome();
 }
 
 function renderScannerList() {
   const box = $("#scanner-list");
   box.innerHTML = "";
-  if (S.devices === null) {
-    box.innerHTML = `<div class="pop-empty">Suche läuft …</div>`;
-    return;
-  }
-  if (!S.devices.length) box.innerHTML = `<div class="pop-empty">Kein Scanner gefunden.</div>`;
-  for (const d of S.devices) {
+  const list = knownDevices();
+  if (S.devices !== null && !list.length) box.innerHTML = `<div class="pop-empty">Kein Scanner gefunden.</div>`;
+  for (const d of list) {
     const b = document.createElement("button");
     b.className = "pop-item";
     b.innerHTML = `${d.id === S.device ? icon("check") : '<span class="ph"></span>'}<span><span></span><small></small></span>`;
@@ -246,6 +280,7 @@ function renderScannerList() {
     });
     box.append(b);
   }
+  if (S.devices === null) box.insertAdjacentHTML("beforeend", `<div class="pop-empty">Suche weitere Geräte …</div>`);
 }
 
 function renderPrinterList() {
@@ -300,7 +335,6 @@ function renderOptions() {
   const res = caps?.resolutions ?? [150, 300, 600, 1200];
   if (!res.includes(st.resolution)) st.resolution = res.includes(300) ? 300 : res[0];
   seg($("#opt-res"), res.map((r) => [r, `${r}`]), st.resolution, (v) => { st.resolution = Number(v); saveSettings(); });
-  $("#opt-res").title = "Punkte pro Zoll. 300 reicht für Text, 600 für feine Details.";
 
   seg($("#opt-quality"), QUALITY, st.quality, (v) => { st.quality = Number(v); saveSettings(); });
 }
@@ -310,11 +344,12 @@ function renderHome() {
   const canScan = !!S.device && !S.busy;
   $("#tile-copy").classList.toggle("disabled", !canScan || !pr);
   $("#tile-scan").classList.toggle("disabled", !canScan);
-  $("#copy-sub").textContent = !S.device && S.devices !== null
-    ? "Kein Scanner verbunden"
-    : !pr && S.printers !== null
-      ? "Kein Drucker eingerichtet"
-      : pr ? `Scannen und sofort drucken auf ${pr.replaceAll("_", " ")}` : "Scannen und sofort drucken";
+  // Drucker und Scanner stehen im Einstellungsfeld; hier nur, was fehlt
+  $("#copy-sub").textContent = !S.device
+    ? (S.devices === null ? "Scanner wird gesucht …" : "Kein Scanner verbunden")
+    : !pr
+      ? (S.printers === null ? "Drucker wird gesucht …" : "Kein Drucker eingerichtet")
+      : "Scannt die Vorlage und druckt sie sofort";
   $("#copies").textContent = S.copies;
   $("#copies-unit").textContent = plural(S.copies, "Exemplar", "Exemplare");
   const n = S.pages.length;
@@ -384,8 +419,7 @@ function jobButtons(list) {
 function showJob(on) {
   $("#job").hidden = !on;
   $("#actions").hidden = on;
-  $("#options").style.pointerEvents = on ? "none" : "";
-  $("#options").style.opacity = on ? ".5" : "";
+  $("#options").classList.toggle("locked", on);
   renderHome();
 }
 
@@ -588,7 +622,7 @@ function renderPages() {
       li.addEventListener("pointerdown", (e) => startDrag(e, li));
     }
     const img = li.querySelector("img");
-    const want = p.renderedVersion === p.version ? pageUrl(p, "thumb") : null;
+    const want = p.thumbVersion ? `${IMG_BASE}/page/${p.id}/thumb?v=${p.thumbVersion}` : null;
     if (want && img.getAttribute("src") !== want) img.src = want;
     li.setAttribute("aria-selected", String(p.id === S.current));
     li.title = `Seite ${S.pages.indexOf(p) + 1}`;
@@ -705,6 +739,7 @@ function layout() {
   $("#zoom-val").textContent = `${pct} %`;
   canvas.classList.toggle("pixelated", V.scale * devicePixelRatio >= 2);
   if (cropping) drawCrop();
+  else maybeFull();
 }
 new ResizeObserver(() => layout()).observe(canvas);
 
@@ -761,8 +796,6 @@ $("#zoom-val").addEventListener("click", zoomFit);
 $("#zoom-fit").addEventListener("click", zoomFit);
 $("#zoom-1").addEventListener("click", zoomActual);
 
-const loadedFull = new Set(); // bereits geladene Vollbild-URLs (Browser-Cache)
-
 function loadImage(url) {
   return new Promise((res, rej) => {
     const im = new Image();
@@ -772,50 +805,61 @@ function loadImage(url) {
   });
 }
 
-/** Zeigt die aktuelle Seite: erst die schnelle Vorschau, dann das Vollbild. */
+/** Bild in die Arbeitsfläche setzen. `kind`: preview | full | plain. */
+function setImage(url, kind) {
+  pageImg.src = url;
+  pageImg.dataset.kind = kind;
+  if (kind !== "plain") pageImg.style.filter = "";
+}
+
+/** Zeigt die aktuelle Seite aus der schnellen Vorschau (1600 px). Das
+ *  Vollbild lädt erst, wenn so weit hineingezoomt wird, dass die Vorschau
+ *  nicht mehr reicht – das spart bei jedem Seitenwechsel und jeder
+ *  Bearbeitung das Rendern und Dekodieren von ~9 Megapixeln. */
 async function showPage({ fit = false } = {}) {
   const p = cur();
   if (!p) return showNothing();
   const token = ++loadToken;
   if (fit) V.fit = true;
-  const fresh = p.renderedVersion === p.version && p.width > 0;
-  const fullUrl = pageUrl(p, "full");
-  const apply = (url, w, h) => {
+  const slow = setTimeout(() => token === loadToken && busyPill("Wird aufbereitet …"), 300);
+  try {
+    const url = pageUrl(p, "preview");
+    await loadImage(url);
     if (token !== loadToken) return;
-    V.w = w;
-    V.h = h;
-    pageImg.src = url;
+    // Maße berechnet das Backend exakt – auch vor jedem Rendern
+    V.w = p.width;
+    V.h = p.height;
+    setImage(url, "preview");
     layout();
-  };
-  if (fresh && loadedFull.has(fullUrl)) {
-    apply(fullUrl, p.width, p.height);
-  } else {
-    try {
-      const prev = await loadImage(pageUrl(p, "preview"));
-      if (fresh) {
-        apply(prev.src, p.width, p.height);
-      } else {
-        // Maße noch unbekannt (z. B. gerade gedreht): Seitenverhältnis aus der
-        // Vorschau, Größenordnung vom bisherigen Vollbild
-        const long = Math.max(p.width, p.height) || Math.max(prev.naturalWidth, prev.naturalHeight);
-        const k = long / Math.max(prev.naturalWidth, prev.naturalHeight);
-        apply(prev.src, prev.naturalWidth * k, prev.naturalHeight * k);
-      }
-    } catch { /* Vorschau verpasst: Vollbild folgt */ }
-    if (fresh) {
-      try {
-        await loadImage(fullUrl);
-        loadedFull.add(fullUrl);
-        apply(fullUrl, p.width, p.height);
-      } catch { /* bleibt bei Vorschau */ }
-    }
-  }
-  if (token === loadToken) {
     const mm = (px) => Math.round((px / p.dpi) * 25.4);
-    $("#canvas-info").textContent = fresh
-      ? `${p.width} × ${p.height} px · ${p.dpi} dpi · ${mm(p.width)} × ${mm(p.height)} mm`
-      : "";
+    $("#canvas-info").textContent = `${p.width} × ${p.height} px · ${p.dpi} dpi · ${mm(p.width)} × ${mm(p.height)} mm`;
+  } catch {
+    /* Seite inzwischen gelöscht o. Ä. */
+  } finally {
+    clearTimeout(slow);
+    if (token === loadToken) busyPill(null);
   }
+  maybeFull();
+}
+
+/** Vollbild nachladen, sobald die Vorschau beim Zoomen nicht mehr reicht. */
+let fullTimer = null;
+function maybeFull() {
+  clearTimeout(fullTimer);
+  const p = cur();
+  if (!p || cropping || pageImg.dataset.kind !== "preview" || !pageImg.naturalWidth) return;
+  const shown = V.w * V.scale * devicePixelRatio;
+  if (shown <= pageImg.naturalWidth * 1.15) return;
+  const token = loadToken;
+  fullTimer = setTimeout(async () => {
+    const url = pageUrl(p, "full");
+    busyPill("Lädt volle Auflösung …", 400);
+    try {
+      await loadImage(url);
+      if (token === loadToken && pageImg.dataset.kind === "preview") setImage(url, "full");
+    } catch { /* bleibt bei Vorschau */ }
+    busyPill(null);
+  }, 120);
 }
 
 function selectPage(id) {
@@ -874,7 +918,7 @@ function edit(change, opts) {
   return editChain;
 }
 
-async function applyEdit(id, change, { history = true, heavy = false, refit = false } = {}) {
+async function applyEdit(id, change, { history = true, refit = false } = {}) {
   const p = S.pages.find((x) => x.id === id);
   if (!p) return;
   if (history) pushHistory(p);
@@ -885,11 +929,10 @@ async function applyEdit(id, change, { history = true, heavy = false, refit = fa
     syncInspector();
     if (refit) V.fit = true;
     refreshPreview();
-    if (heavy) busyPill("Wird aufbereitet …", 250);
   }
-  // Vollbild + Miniatur je Seite nach kurzer Ruhe neu rendern
+  // Miniatur nach kurzer Ruhe neu erzeugen (billig: aus der Vorschau)
   clearTimeout(commitTimers.get(id));
-  commitTimers.set(id, setTimeout(() => commit(id, refit), heavy || refit ? 0 : 350));
+  commitTimers.set(id, setTimeout(() => commit(id), 400));
 }
 
 /** Vorschau nachladen – höchstens eine Anfrage gleichzeitig. */
@@ -901,21 +944,17 @@ async function refreshPreview() {
   if (previewAgain) { previewAgain = false; refreshPreview(); }
 }
 
-async function commit(id, refit) {
+async function commit(id) {
   try {
     const info = await invoke("commit_page", { id });
     const p = S.pages.find((x) => x.id === id);
-    if (!p) return;
     // Nur übernehmen, wenn inzwischen nichts Neueres eingestellt wurde
-    if (info.version === p.version) {
+    if (p && info.version === p.version) {
       Object.assign(p, info);
       renderPages();
-      if (id === S.current) await showPage({ fit: refit });
     }
   } catch (e) {
     toast(`Aufbereiten fehlgeschlagen: ${e}`);
-  } finally {
-    busyPill(null);
   }
 }
 
@@ -924,24 +963,66 @@ $("#rot-r").addEventListener("click", () => rotate(90));
 function rotate(d) {
   const p = cur();
   if (!p) return;
-  edit({ rotation: (p.edits.rotation + d + 360) % 360, crop: null }, { refit: true, heavy: p.edits.autowhite || p.edits.deskew });
+  edit({ rotation: (p.edits.rotation + d + 360) % 360, crop: null }, { refit: true });
 }
-$("#sw-deskew").addEventListener("change", (e) => edit({ deskew: e.target.checked }, { heavy: true, refit: true }));
-$("#sw-white").addEventListener("change", (e) => edit({ autowhite: e.target.checked }, { heavy: true }));
+$("#sw-deskew").addEventListener("change", (e) => edit({ deskew: e.target.checked }, { refit: true }));
+$("#sw-white").addEventListener("change", (e) => edit({ autowhite: e.target.checked }));
 $("#ed-color").addEventListener("click", (e) => {
   const v = e.target.closest("button")?.dataset.v;
   if (v && cur() && cur().edits.color !== v) edit({ color: v });
 });
 
+/** Regler wirken beim Ziehen sofort: Die Arbeitsfläche zeigt die Vorschau
+ *  ohne Helligkeit/Kontrast, ein SVG-Filter rechnet beides live dazu – mit
+ *  derselben Formel wie das Backend (Pillow). Beim Loslassen kommt das exakte
+ *  Bild. Bei Schwarzweiß geht das nicht (Schwelle nach dem Regler), dort
+ *  rechnet das Backend direkt. */
+function setLiveFilter(b, c, mean) {
+  const m = Math.min(255, mean * b) / 255;
+  for (const ch of "rgb") {
+    $(`#lb-${ch}`).setAttribute("slope", b);
+    $(`#lc-${ch}`).setAttribute("slope", c);
+    $(`#lc-${ch}`).setAttribute("intercept", m * (1 - c));
+  }
+  pageImg.style.filter = "url(#live-adjust)";
+}
+
+let plainToken = 0;
+async function liveAdjust() {
+  const p = cur();
+  if (!p) return;
+  const b = Number($("#sl-bright").value) / 100;
+  const c = Number($("#sl-contrast").value) / 100;
+  if (p.edits.color === "bw" || p.mean == null) {
+    // ohne Live-Filter: gedrosselt ans Backend
+    clearTimeout(liveAdjust.t);
+    liveAdjust.t = setTimeout(() => edit({ brightness: b, contrast: c }, { history: false }), 60);
+    return;
+  }
+  if (pageImg.dataset.kind !== "plain") {
+    const token = ++plainToken;
+    const url = `${IMG_BASE}/page/${p.id}/plain?v=${encodeURIComponent(p.plainKey)}`;
+    try { await loadImage(url); } catch { return; }
+    if (token !== plainToken || cur() !== p) return;
+    ++loadToken; // laufende Vorschau-/Vollbild-Ladevorgänge verwerfen
+    setImage(url, "plain");
+  }
+  setLiveFilter(Number($("#sl-bright").value) / 100, Number($("#sl-contrast").value) / 100, p.mean);
+}
+
 for (const [id, key] of [["#sl-bright", "brightness"], ["#sl-contrast", "contrast"]]) {
   const sl = $(id);
-  let dragging = false;
+  let started = false;
   sl.addEventListener("input", () => {
     sliderLabels();
-    edit({ [key]: Number(sl.value) / 100 }, { history: !dragging });
-    dragging = true;
+    if (!started && cur()) { pushHistory(cur()); started = true; }
+    liveAdjust();
   });
-  sl.addEventListener("change", () => (dragging = false));
+  // Loslassen (oder Pfeiltaste): Wert festschreiben, exaktes Bild laden
+  sl.addEventListener("change", () => {
+    started = false;
+    edit({ [key]: Number(sl.value) / 100 }, { history: false });
+  });
   // Doppelklick: zurück auf neutral
   sl.addEventListener("dblclick", () => {
     sl.value = 100;
@@ -952,7 +1033,7 @@ for (const [id, key] of [["#sl-bright", "brightness"], ["#sl-contrast", "contras
 
 $("#ed-reset").addEventListener("click", () => {
   const p = cur();
-  if (p) edit({ ...p.defaults }, { refit: true, heavy: true });
+  if (p) edit({ ...p.defaults }, { refit: true });
 });
 
 $("#ed-delete").addEventListener("click", deleteCurrent);
@@ -981,7 +1062,7 @@ function undo(redo = false) {
   to.get(p.id).push(structuredClone(p.edits));
   const prev = stack.pop();
   const geo = prev.rotation !== p.edits.rotation || prev.deskew !== p.edits.deskew || JSON.stringify(prev.crop) !== JSON.stringify(p.edits.crop);
-  edit(prev, { history: false, refit: geo, heavy: geo || prev.autowhite !== p.edits.autowhite });
+  edit(prev, { history: false, refit: geo });
 }
 
 // ===================================================================== Zuschnitt
@@ -1000,9 +1081,9 @@ async function startCrop() {
   try {
     const im = await loadImage(pageUrl(p, "uncropped"));
     if (token !== loadToken || !cropping) return;
-    pageImg.src = im.src;
-    V.w = p.uncroppedWidth || im.naturalWidth;
-    V.h = p.uncroppedHeight || im.naturalHeight;
+    setImage(im.src, "uncropped");
+    V.w = p.uncroppedWidth;
+    V.h = p.uncroppedHeight;
     V.fit = true;
     $("#crop").hidden = false;
     layout();

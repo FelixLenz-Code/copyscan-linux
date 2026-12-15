@@ -31,14 +31,14 @@ log = "0.4"
 custom-protocol = ["tauri/custom-protocol"]
 
 # Debug-Builds ohne Debug-Symbole: hält target/ klein (Platte!), Bildverarbeitung
-# trotzdem flott, damit die Vorschau im Dev-Build nicht ruckelt.
+# trotzdem voll optimiert – sonst ruckelt die Vorschau schon im Dev-Build.
 [profile.dev]
 debug = 0
 [profile.dev.package."*"]
 opt-level = 2
 debug = 0
 [profile.dev.package.copyscan-linux]
-opt-level = 1
+opt-level = 3
 
 [profile.release]
 lto = "thin"

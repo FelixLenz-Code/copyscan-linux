@@ -15,10 +15,12 @@ Die frühere Python/Qt-Version liegt in der Git-Historie (bis `v1.8.0`).
   Die Zahl der Exemplare wird direkt auf der Kachel eingestellt (↑/↓). Bei
   Scannern mit Einzug werden alle eingelegten Blätter kopiert.
 - **Scannen** (S): Erfasst Seiten und öffnet sie zum Prüfen und Bearbeiten.
-- Unter den Kacheln: Vorlage (Glas/Einzug, nur wenn das Gerät beides kann),
-  Format, Farbe, Auflösung und Druckqualität. Die Auswahl bleibt gespeichert.
-  Angeboten wird nur, was der Scanner tatsächlich kann.
-- Oben rechts stehen Scanner und Drucker. Ein Klick darauf wechselt das Gerät.
+- Rechts die Einstellungen, nach Gerät gegliedert: **Scanner** (Gerät,
+  Vorlage Glas/Einzug, Format, Farbe, Auflösung) und **Drucker** (Gerät,
+  Qualität). Angeboten wird nur, was der Scanner tatsächlich kann; die Auswahl
+  bleibt gespeichert.
+- Die Scannersuche fragt jedes SANE-Backend parallel ab: Ein USB-Scanner ist
+  nach etwa einer Sekunde bereit, Netzwerkgeräte kommen nach und nach dazu.
 
 **Dokument**
 
