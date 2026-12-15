@@ -1464,7 +1464,7 @@ $("#set-printer").addEventListener("change", (e) => {
   saveSettings();
   renderDevices();
 });
-$("#open-settings").addEventListener("click", openSettings);
+$$(".open-settings").forEach((b) => b.addEventListener("click", openSettings));
 $("#set-orient").addEventListener("change", (e) => { S.settings.autoOrient = e.target.checked; saveSettings(); });
 $("#set-blank").addEventListener("change", (e) => { S.settings.skipBlank = e.target.checked; saveSettings(); });
 
